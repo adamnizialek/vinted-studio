@@ -8,13 +8,16 @@ import { useLiveQuery } from 'dexie-react-hooks'
 import clsx from 'clsx'
 import {
   AlertTriangle,
+  Camera,
   Check,
   ClipboardList,
   Copy,
   Download,
+  FlaskConical,
   ImagePlus,
   Megaphone,
   RefreshCw,
+  Repeat,
   Sparkles,
   Trash2,
   X,
@@ -35,14 +38,27 @@ import {
   AI_PHOTOS_REMINDER,
   DRAFT_CONDITION_LABEL,
   draftQueue,
+  lastListedAt,
   pasteBlock,
   PRICE_BASIS_LABELS,
+  RELIST_TEST_COST_LABEL,
+  relistCoverId,
+  relistState,
   sizeOf,
   titleForSize,
   unitSizes,
   type DraftQueueItem,
+  type RelistState,
 } from '@/lib/listingDraft'
-import { needsPhotos, patchDraft, photosPerItem, prepareDraft, saveDraft } from '@/lib/draftGenerator'
+import {
+  addPhonePhoto,
+  needsPhotos,
+  patchDraft,
+  photosPerItem,
+  prepareDraft,
+  saveDraft,
+} from '@/lib/draftGenerator'
+import { FIRST_DRAFT_SCENE, nextRelistScene, sceneById } from '@/lib/prompts'
 import { Button, EmptyState, Modal, NumberInput, SectionTitle, Select, TextArea, TextInput } from '@/components/ui'
 import { Thumb } from '@/components/ImageView'
 import { AccountDot } from '@/components/ListingPicker'
@@ -78,6 +94,8 @@ function useDraftPhotos(ids: string[]): { ids: string[]; hasAi: boolean } {
   return { ids: live.map((r) => r.id), hasAi: live.some((r) => r.kind === 'generated' || r.kind === 'model') }
 }
 
+type PrepareMode = { text?: boolean; photos?: 'missing' | 'always'; relist?: boolean }
+
 interface RunState {
   label: string
   done: number
@@ -111,7 +129,7 @@ export function Drafts() {
     estimateImageCostUsd(settings?.imageModel ?? '', settings?.imageResolution ?? DEFAULT_IMAGE_RESOLUTION) * USD_PLN
 
   /** Przygotowuje szkice po kolei. Brak płatności przerywa całość; inne błędy — tylko ten przedmiot. */
-  const runItems = async (items: DraftQueueItem[], mode: { text?: boolean; photos?: 'missing' | 'always' }) => {
+  const runItems = async (items: DraftQueueItem[], mode: PrepareMode) => {
     if (!settings?.geminiApiKey) return toast.error('Dodaj klucz API Gemini w Ustawieniach.')
     if (run) return
     const controller = new AbortController()
@@ -129,6 +147,7 @@ export function Drafts() {
             modelId: model?.id,
             text: mode.text ?? true,
             photos: mode.photos === 'always' || (mode.photos === 'missing' && needsPhotos(item)),
+            relist: mode.relist,
             sales: sales ?? [],
             signal: controller.signal,
             bumpImageCount,
@@ -220,6 +239,7 @@ export function Drafts() {
               model={model}
               busy={!!run}
               generating={run?.key === item.key}
+              perImagePln={perImagePln}
               onPrepare={(mode) => void runItems([item], mode)}
             />
           ))}
@@ -270,6 +290,7 @@ function DraftCard({
   model,
   busy,
   generating,
+  perImagePln,
   onPrepare,
 }: {
   item: DraftQueueItem
@@ -279,7 +300,9 @@ function DraftCard({
   busy: boolean
   /** Generuje się właśnie ten przedmiot — jego pola czekają. */
   generating: boolean
-  onPrepare: (mode: { text?: boolean; photos?: 'missing' | 'always' }) => void
+  /** Koszt jednego zdjęcia AI (zł) — kosztorys nowego zestawu. */
+  perImagePln: number
+  onPrepare: (mode: PrepareMode) => void
 }) {
   const { draft, product } = item
   const sizes = unitSizes(item.units)
@@ -287,6 +310,7 @@ function DraftCard({
   const current = sizes.some(([s]) => s === size) ? size : (sizes[0]?.[0] ?? '')
   const editorHref = item.kind === 'design' ? `/magazyn/model/${item.key}` : `/magazyn/${item.key}`
   const cover = coverImageIdOf(product)
+  const relist = relistState(item)
 
   return (
     <div className="card flex flex-col gap-3 p-4">
@@ -322,8 +346,19 @@ function DraftCard({
         </div>
       </div>
 
+      {relist !== 'none' && (
+        <RelistPanel
+          item={item}
+          state={relist}
+          model={model}
+          busy={busy}
+          perImagePln={perImagePln}
+          onPrepare={onPrepare}
+        />
+      )}
+
       {!draft ? (
-        <div className="flex flex-wrap gap-2">
+        relist === 'none' && <div className="flex flex-wrap gap-2">
           <Button className="btn-sm" disabled={busy} onClick={() => onPrepare({ text: true, photos: 'missing' })}>
             <Sparkles size={14} /> Przygotuj szkic
           </Button>
@@ -366,7 +401,7 @@ function DraftBody({
   model?: AiModel
   busy: boolean
   generating: boolean
-  onPrepare: (mode: { text?: boolean; photos?: 'missing' | 'always' }) => void
+  onPrepare: (mode: PrepareMode) => void
 }) {
   // Zbanowanych kont nie proponujemy do oznaczenia wystawienia.
   const listable = selectableAccounts(accounts)
@@ -570,5 +605,140 @@ function DraftBody({
         </div>
       )}
     </>
+  )
+}
+
+/**
+ * Kolejna sztuka rzeczy, która była już wystawiona: Vinted usuwa ogłoszenie podobne do
+ * poprzedniego jako duplikat, więc każda kolejna dostaje nowy zestaw — zdjęcie z telefonu
+ * na okładkę, 1–2 zdjęcia AI w innej scenerii niż ostatnio i nowy tytuł z opisem.
+ */
+function RelistPanel({
+  item,
+  state,
+  model,
+  busy,
+  perImagePln,
+  onPrepare,
+}: {
+  item: DraftQueueItem
+  state: Exclude<RelistState, 'none'>
+  model?: AiModel
+  busy: boolean
+  perImagePln: number
+  onPrepare: (mode: PrepareMode) => void
+}) {
+  // Zdjęcia i historia scenerii należą do modelu (Design) albo samodzielnego produktu.
+  const owner = item.kind === 'design' && item.design ? item.design : item.product
+  const originals = useLiveQuery(() => db.images.bulkGet(owner.photoIds), [owner.photoIds.join(',')])
+  const coverId = originals
+    ? relistCoverId(originals.filter((r): r is NonNullable<typeof r> => !!r), lastListedAt(item))
+    : undefined
+  const [testDone, setTestDone] = useLocalStorageState('relist-test-done', false)
+  const [uploading, setUploading] = useState(false)
+  const aiCount = 1 + (model ? 1 : 0)
+  const cost = (aiCount * perImagePln).toFixed(2).replace('.', ',')
+  const scene = nextRelistScene(owner.listingSceneIds)
+  const history = owner.listingSceneIds ?? []
+  const lastScene = sceneById(history[history.length - 1] ?? FIRST_DRAFT_SCENE)
+  const readyScene = item.draft?.sceneId ? sceneById(item.draft.sceneId) : undefined
+
+  const onFile = async (file: File | undefined) => {
+    if (!file) return
+    setUploading(true)
+    try {
+      await addPhonePhoto(item, file)
+      toast.success('Zdjęcie z telefonu dodane ✓')
+    } catch {
+      toast.error('Nie udało się zapisać zdjęcia.')
+    } finally {
+      setUploading(false)
+    }
+  }
+
+  const testNote = !testDone && (
+    <div className="flex gap-2 rounded-xl bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
+      <FlaskConical size={16} className="shrink-0" />
+      <div className="space-y-1">
+        <p>
+          <b>Najpierw test ręcznie:</b> wystaw z nowym zestawem jedną sztukę ({RELIST_TEST_COST_LABEL}) i sprawdź,
+          czy ogłoszenie zostaje na Vinted (wcześniej znikało od razu). Zostało: przygotowuj tak kolejne. Vinted je
+          usunął: sam nowy zestaw nie wystarczy, kolejnych nie przygotowuj.
+        </p>
+        <button type="button" className="font-medium underline" onClick={() => setTestDone(true)}>
+          Test udany, ukryj
+        </button>
+      </div>
+    </div>
+  )
+
+  if (state === 'ready')
+    return (
+      <div className="space-y-2 rounded-xl border border-emerald-200 p-3 dark:border-emerald-900">
+        <p className="flex items-center gap-1.5 text-xs font-medium text-emerald-800 dark:text-emerald-300">
+          <Check size={14} className="shrink-0" /> Nowy zestaw na kolejne wystawienie: zdjęcie z telefonu, zdjęcia AI
+          {readyScene ? ` (${readyScene.label})` : ''} i nowy tekst.
+        </p>
+        {testNote}
+      </div>
+    )
+
+  return (
+    <div className="space-y-3 rounded-xl border border-brand-200 p-3 dark:border-brand-900">
+      <div>
+        <p className="flex items-center gap-1.5 text-sm font-semibold text-ink-900">
+          <Repeat size={15} /> Kolejna sztuka: nowy zestaw
+        </p>
+        <p className="mt-1 text-xs text-ink-600">
+          Ta rzecz była już wystawiona. Żeby Vinted nie uznał ogłoszenia za duplikat: zdjęcie z telefonu na okładkę,{' '}
+          {aiCount === 1 ? '1 zdjęcie AI' : '2 zdjęcia AI'} w scenerii „{scene.label}” (ostatnio:{' '}
+          {lastScene?.label ?? 'Studio'}) i nowy tytuł z opisem.
+        </p>
+      </div>
+
+      {testNote}
+
+      <div className="flex items-center gap-3">
+        {coverId ? (
+          <Thumb imageId={coverId} className="h-20 w-[60px] shrink-0 rounded-lg object-cover" />
+        ) : (
+          <div className="flex h-20 w-[60px] shrink-0 items-center justify-center rounded-lg bg-ink-100 text-ink-400">
+            <Camera size={18} />
+          </div>
+        )}
+        <div className="min-w-0 flex-1 space-y-1">
+          <p className="text-xs text-ink-600">
+            {coverId ? 'Okładka: zdjęcie z telefonu ✓' : 'Zrób szybkie zdjęcie tej sztuki telefonem: będzie okładką.'}
+          </p>
+          <label
+            className={clsx(
+              'btn btn-sm cursor-pointer',
+              coverId ? 'btn-ghost' : 'btn-soft',
+              (uploading || busy) && 'pointer-events-none opacity-50',
+            )}
+          >
+            <Camera size={14} /> {uploading ? 'Zapisuję…' : coverId ? 'Zmień zdjęcie' : 'Dodaj zdjęcie z telefonu'}
+            <input
+              type="file"
+              accept="image/*"
+              className="hidden"
+              disabled={uploading || busy}
+              onChange={(e) => {
+                void onFile(e.target.files?.[0])
+                e.target.value = ''
+              }}
+            />
+          </label>
+        </div>
+      </div>
+
+      <Button
+        className="btn-sm"
+        disabled={busy || uploading || !coverId}
+        onClick={() => onPrepare({ relist: true, text: true })}
+      >
+        <Sparkles size={14} /> Przygotuj nowy zestaw (ok. {cost} zł)
+      </Button>
+    </div>
   )
 }

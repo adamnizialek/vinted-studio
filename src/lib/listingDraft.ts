@@ -86,6 +86,56 @@ export function draftQueue(
   return out.sort((a, b) => Number(!!a.draft) - Number(!!b.draft) || createdAt(b) - createdAt(a))
 }
 
+// ── Kolejne wystawienie tej samej rzeczy ────────────────────────────────────
+// Vinted usuwa ogłoszenie, które wygląda jak poprzednie (te same zdjęcia i tekst), jako
+// duplikat. Każda kolejna sztuka dostaje więc nowy zestaw: zdjęcie z telefonu na okładkę,
+// 1–2 zdjęcia AI w scenerii innej niż ostatnio i nowy tytuł z opisem.
+
+/** Szacunkowy koszt ręcznego testu jednego zestawu (2 zdjęcia AI), jak w analizie. */
+export const RELIST_TEST_COST_LABEL = 'ok. 0,80 zł'
+
+/**
+ * Ostatnie wystawienie którejkolwiek sztuki (ms): daty wystawienia sztuk (u starszych
+ * sprzedanych bez niej — data sprzedaży) i ogłoszenia modelu. null = nigdy nie wystawiona.
+ */
+export function lastListedAt(item: Pick<DraftQueueItem, 'members' | 'design'>): number | null {
+  let last = -Infinity
+  for (const m of item.members) {
+    const at = m.listedAt ?? m.soldAt
+    if (at != null && at > last) last = at
+  }
+  for (const l of item.design?.listings ?? []) if (l.since > last) last = l.since
+  return Number.isFinite(last) ? last : null
+}
+
+/**
+ * 'none' — rzecz nigdy nie była wystawiona (zwykły szkic wystarczy);
+ * 'needed' — była, a szkic nie ma zestawu przygotowanego po ostatnim wystawieniu;
+ * 'ready' — nowy zestaw jest gotowy i jeszcze go nie użyto.
+ */
+export type RelistState = 'none' | 'needed' | 'ready'
+
+export function relistState(item: Pick<DraftQueueItem, 'members' | 'design' | 'draft'>): RelistState {
+  const last = lastListedAt(item)
+  if (last == null) return 'none'
+  const setAt = item.draft?.relistSetAt
+  return setAt != null && setAt > last ? 'ready' : 'needed'
+}
+
+/**
+ * Zdjęcie z telefonu na okładkę: najnowsze oryginalne zdjęcie dodane po ostatnim
+ * wystawieniu (zdjęcia sprzed niego były już w poprzednim ogłoszeniu). undefined = brak.
+ */
+export function relistCoverId(
+  originals: ReadonlyArray<{ id: string; createdAt: number }>,
+  lastListed: number | null,
+): string | undefined {
+  let best: { id: string; createdAt: number } | undefined
+  for (const r of originals)
+    if ((lastListed == null || r.createdAt > lastListed) && (!best || r.createdAt >= best.createdAt)) best = r
+  return best?.id
+}
+
 /** Rozmiary czekających sztuk z liczbą, w kolejności pierwszego wystąpienia: [['38', 2], ['37', 1]]. */
 export function unitSizes(units: Product[]): [string, number][] {
   const m = new Map<string, number>()
@@ -215,12 +265,30 @@ export function draftFacts(item: Pick<DraftQueueItem, 'product' | 'units'>, hasP
   return lines.join('\n')
 }
 
-export function buildDraftPrompt(item: Pick<DraftQueueItem, 'product' | 'units'>, hasPhoto: boolean): string {
+/**
+ * `previous` — tekst poprzedniego ogłoszenia tej rzeczy (kolejne wystawienie): model pisze
+ * od nowa innymi słowami, żeby nowe ogłoszenie nie powtarzało starego.
+ */
+export function buildDraftPrompt(
+  item: Pick<DraftQueueItem, 'product' | 'units'>,
+  hasPhoto: boolean,
+  previous?: Pick<ListingDraft, 'title' | 'description'>,
+): string {
+  const relist = previous
+    ? [
+        '',
+        'To kolejna sztuka rzeczy, która była już wystawiona. Poprzednie ogłoszenie:',
+        `Tytuł: ${previous.title}`,
+        `Opis: ${previous.description}`,
+        'Napisz nowe ogłoszenie innymi słowami: tytuł z innym szykiem i innymi określeniami (te same fakty), opis innymi zdaniami i z innym zestawem hasztagów. Pierwsze zdanie o ofertach zostaje takie samo.',
+      ]
+    : []
   return [
     DRAFT_SYSTEM,
     '',
     'Dane przedmiotu:',
     draftFacts(item, hasPhoto),
+    ...relist,
     '',
     'Zwróć JSON: title, description, category, color, material, warnings.',
   ].join('\n')

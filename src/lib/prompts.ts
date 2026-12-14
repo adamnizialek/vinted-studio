@@ -160,6 +160,8 @@ export interface ScenePreset {
   label: string
   emoji: string
   prompt: string
+  /** Ta sama sceneria dla samego produktu (bez modelki): zdjęcia ponownego wystawienia. */
+  productPrompt: string
 }
 
 export const SCENE_PRESETS: ScenePreset[] = [
@@ -169,6 +171,8 @@ export const SCENE_PRESETS: ScenePreset[] = [
     emoji: '📸',
     prompt:
       'Clean professional studio shot on a seamless light neutral background (soft beige/grey), soft even softbox lighting, full-body framing, model standing in a relaxed natural pose.',
+    productPrompt:
+      'Place it on a clean, seamless light neutral studio background in soft beige or grey, with soft even softbox lighting.',
   },
   {
     id: 'street',
@@ -176,6 +180,8 @@ export const SCENE_PRESETS: ScenePreset[] = [
     emoji: '🏙️',
     prompt:
       'Lifestyle street-style photo outdoors on a city street with soft natural daylight, blurred urban background, full-body candid pose, looks like an authentic outfit photo.',
+    productPrompt:
+      'Style it as an outdoor lifestyle photo: the item resting on a wooden bench on a city street, soft natural daylight, softly blurred urban background.',
   },
   {
     id: 'mirror',
@@ -183,6 +189,8 @@ export const SCENE_PRESETS: ScenePreset[] = [
     emoji: '🤳',
     prompt:
       'Casual full-length mirror selfie in a tidy bedroom, phone partially visible, natural indoor lighting — authentic Vinted seller vibe, slightly imperfect framing.',
+    productPrompt:
+      'Style it as a casual at-home seller photo: the item laid out neatly on a made bed in a tidy bedroom, natural indoor window light, slightly imperfect handheld framing.',
   },
   {
     id: 'home',
@@ -190,6 +198,8 @@ export const SCENE_PRESETS: ScenePreset[] = [
     emoji: '🛋️',
     prompt:
       'Cozy bright home interior background, warm natural window light, three-quarter body framing, relaxed natural pose.',
+    productPrompt:
+      'Style it in a cozy bright home interior: the item arranged on a wooden table or an armchair, warm natural window light.',
   },
   {
     id: 'closeup',
@@ -197,11 +207,41 @@ export const SCENE_PRESETS: ScenePreset[] = [
     emoji: '🔍',
     prompt:
       'Upper-body close-up emphasising the garment fabric, texture and details, soft natural light, neutral background, shallow depth of field.',
+    productPrompt:
+      'Close-up detail shot filling most of the frame, showing the fabric, texture, stitching and finishing, soft natural light, neutral background, shallow depth of field.',
   },
 ]
 
 export function sceneById(id: string): ScenePreset | undefined {
   return SCENE_PRESETS.find((s) => s.id === id)
+}
+
+/** Sceneria pierwszych zdjęć szkicu (generator szkiców zawsze używał „Studio”). */
+export const FIRST_DRAFT_SCENE = 'studio'
+
+/**
+ * Sceneria zdjęć AI do kolejnego wystawienia tego samego przedmiotu: najdawniej użyta
+ * (nigdy nieużyte najpierw, remis rozstrzyga kolejność presetów), więc nigdy ta sama co
+ * ostatnio. `used` to historia od najstarszej; pusta = pierwszy szkic był w „Studio”.
+ */
+export function nextRelistScene(used: readonly string[] | undefined): ScenePreset {
+  const history = used?.length ? used : [FIRST_DRAFT_SCENE]
+  let best = SCENE_PRESETS[0]
+  let bestAt = Infinity
+  for (const s of SCENE_PRESETS) {
+    const at = history.lastIndexOf(s.id)
+    if (at < bestAt) {
+      best = s
+      bestAt = at
+    }
+  }
+  return best
+}
+
+/** Historia scenerii po użyciu `sceneId` (pusta zaczyna się od „Studio” pierwszego szkicu). */
+export function withRelistScene(used: readonly string[] | undefined, sceneId: string): string[] {
+  const history = used?.length ? used : [FIRST_DRAFT_SCENE]
+  return [...history, sceneId].slice(-20)
 }
 
 interface PhotoPromptInput {
@@ -211,6 +251,8 @@ interface PhotoPromptInput {
   sceneId: string
   aspectHint?: string // np. "vertical 3:4 portrait"
   customNotes?: string
+  /** Tryb 'enhance': produkt w scenerii `sceneId` (productPrompt) zamiast na czystym tle. */
+  staged?: boolean
 }
 
 /**
@@ -225,6 +267,17 @@ export function buildPhotoPrompt(input: PhotoPromptInput): string {
     : 'the clothing item shown in the product photo'
 
   if (input.mode === 'enhance') {
+    const staged = input.staged ? sceneById(input.sceneId)?.productPrompt : undefined
+    if (staged)
+      return [
+        `Create a new, natural listing photo of ${garment}, using the provided product photo as the exact reference for the item.`,
+        staged,
+        'Keep the garment colour, pattern and details 100% faithful to the original, at a true-to-life scale for the setting, with balanced lighting and white balance.',
+        `Output as a sharp, well-lit photo that looks like a genuine second-hand listing photo, ${aspect}. No text, no watermark, no added logos.`,
+        input.customNotes?.trim() ? `Additional: ${input.customNotes.trim()}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n')
     return [
       `Retouch and clean up this product photo of ${garment}.`,
       'Place it on a clean, seamless neutral studio background, remove clutter and distractions, fix lighting and white balance, keep the garment colour, pattern and details 100% faithful to the original.',

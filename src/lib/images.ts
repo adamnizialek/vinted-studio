@@ -164,8 +164,10 @@ export async function addImageFromFile(
   file: Blob,
   kind: ImageKind,
   links?: { productId?: string; modelId?: string; designId?: string },
+  /** Zdjęcie idzie wprost do ogłoszenia (okładka z telefonu): bez przeskalowania (reguła ≥2K). */
+  opts: { preserveResolution?: boolean } = {},
 ): Promise<ImageRecord> {
-  const p = await processImage(file, { preserveResolution: preservesResolution(kind) })
+  const p = await processImage(file, { preserveResolution: opts.preserveResolution ?? preservesResolution(kind) })
   const rec: ImageRecord = {
     id: uid(),
     blob: p.blob,
