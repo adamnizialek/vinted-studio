@@ -649,8 +649,8 @@ function RelistPanel({
     try {
       await addPhonePhoto(item, file)
       toast.success('Zdjęcie z telefonu dodane ✓')
-    } catch {
-      toast.error('Nie udało się zapisać zdjęcia.')
+    } catch (e) {
+      toast.error(e instanceof Error && e.message ? e.message : 'Nie udało się zapisać zdjęcia.')
     } finally {
       setUploading(false)
     }

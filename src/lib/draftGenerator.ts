@@ -2,7 +2,7 @@
 // (czyste zdjęcie produktu i opcjonalnie na modelce AI), cena z historii. Zapis w
 // Design/Product.listingDraft — synchronizuje się jak reszta modelu. Wystawia właściciel ręcznie.
 
-import { db, patchEntity } from '@/db/db'
+import { db, deleteEntity, patchEntity } from '@/db/db'
 import type { AppSettings, ID, ListingDraft, Product, Sale } from '@/db/types'
 import { DEFAULT_IMAGE_RESOLUTION, DEFAULT_TEXT_MODEL } from './constants'
 import { extractFromImages, generateImage, type InlineImage } from './gemini'
@@ -12,7 +12,9 @@ import { buildPhotoPrompt, FIRST_DRAFT_SCENE, nextRelistScene, withRelistScene }
 import {
   buildDraftPrompt,
   DRAFT_RESPONSE_SCHEMA,
+  isCoverSize,
   lastListedAt,
+  RELIST_COVER_MIN_PX,
   parseDraftResponse,
   relistCoverId,
   suggestDraftPrice,
@@ -382,6 +384,12 @@ export async function addPhonePhoto(item: DraftTarget, file: Blob): Promise<ID> 
     item.kind === 'design' ? { designId: item.key } : { productId: item.key },
     { preserveResolution: true },
   )
+  if (!isCoverSize(rec)) {
+    await deleteEntity('images', rec.id)
+    throw new Error(
+      `Zdjęcie ma za małą rozdzielczość (${Math.max(rec.width, rec.height)} px, potrzeba co najmniej ${RELIST_COVER_MIN_PX} px). Zrób je aparatem telefonu.`,
+    )
+  }
   const table = item.kind === 'design' ? db.designs : db.products
   await db.transaction('rw', table, db.outbox, async () => {
     const owner = await ownerOf(item)

@@ -122,17 +122,31 @@ export function relistState(item: Pick<DraftQueueItem, 'members' | 'design' | 'd
   return setAt != null && setAt > last ? 'ready' : 'needed'
 }
 
+/** Najkrótszy dłuższy bok okładki (px): Vinted odrzuca zdjęcia poniżej 2K. */
+export const RELIST_COVER_MIN_PX = 2048
+
+/** Czy zdjęcie nadaje się na okładkę ogłoszenia (dłuższy bok co najmniej 2K). */
+export function isCoverSize(r: { width: number; height: number }): boolean {
+  return Math.max(r.width, r.height) >= RELIST_COVER_MIN_PX
+}
+
 /**
- * Zdjęcie z telefonu na okładkę: najnowsze oryginalne zdjęcie dodane po ostatnim
- * wystawieniu (zdjęcia sprzed niego były już w poprzednim ogłoszeniu). undefined = brak.
+ * Zdjęcie z telefonu na okładkę: najnowsze oryginalne zdjęcie w pełnej rozdzielczości
+ * dodane po ostatnim wystawieniu (zdjęcia sprzed niego były już w poprzednim ogłoszeniu).
+ * Zdjęcia z edytora magazynu są zmniejszane do 1600 px, więc tu się nie liczą. undefined = brak.
  */
 export function relistCoverId(
-  originals: ReadonlyArray<{ id: string; createdAt: number }>,
+  originals: ReadonlyArray<{ id: string; createdAt: number; width: number; height: number }>,
   lastListed: number | null,
 ): string | undefined {
   let best: { id: string; createdAt: number } | undefined
   for (const r of originals)
-    if ((lastListed == null || r.createdAt > lastListed) && (!best || r.createdAt >= best.createdAt)) best = r
+    if (
+      isCoverSize(r) &&
+      (lastListed == null || r.createdAt > lastListed) &&
+      (!best || r.createdAt >= best.createdAt)
+    )
+      best = r
   return best?.id
 }
 

@@ -112,14 +112,24 @@ describe('relistState', () => {
 })
 
 describe('relistCoverId', () => {
-  it('picks the newest original added after the last listing', () => {
+  const full = { width: 3024, height: 4032 }
+  it('picks the newest full-resolution original added after the last listing', () => {
     const originals = [
-      { id: 'old', createdAt: 100 },
-      { id: 'phone1', createdAt: 600 },
-      { id: 'phone2', createdAt: 700 },
+      { id: 'old', createdAt: 100, ...full },
+      { id: 'phone1', createdAt: 600, ...full },
+      { id: 'phone2', createdAt: 700, ...full },
     ]
     expect(relistCoverId(originals, 500)).toBe('phone2')
     expect(relistCoverId(originals, 800)).toBeUndefined()
+  })
+
+  it('skips photos downscaled by the stock editor (below 2K would be rejected by Vinted)', () => {
+    const originals = [
+      { id: 'phone', createdAt: 600, ...full },
+      { id: 'editor', createdAt: 700, width: 1200, height: 1600 },
+    ]
+    expect(relistCoverId(originals, 500)).toBe('phone')
+    expect(relistCoverId([originals[1]], 500)).toBeUndefined()
   })
 })
 

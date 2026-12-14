@@ -34,7 +34,8 @@ vi.mock('@/lib/gemini', () => ({
 }))
 
 import { extractFromImages, generateImage } from '@/lib/gemini'
-import { prepareDraft } from '@/lib/draftGenerator'
+import { addImageFromFile } from '@/lib/images'
+import { addPhonePhoto, prepareDraft } from '@/lib/draftGenerator'
 import { draftQueue, relistState } from '@/lib/listingDraft'
 
 const settings = { geminiApiKey: 'k', imageModel: 'img-model', textModel: 'txt-model' } as AppSettings
@@ -145,6 +146,27 @@ describe('prepareDraft — relist set', () => {
     ).rejects.toThrow('zdjęcie z telefonu')
     expect(generateImage).not.toHaveBeenCalled()
     expect(extractFromImages).not.toHaveBeenCalled()
+  })
+
+  it('keeps a full-size phone photo as an original and refuses one below 2K', async () => {
+    await seed(['orig'])
+    vi.mocked(addImageFromFile).mockImplementation(async (_f, _k, links) => {
+      const rec = { ...img('phone-new', Date.now()), designId: links?.designId }
+      await putEntity('images', rec)
+      return rec
+    })
+    await addPhonePhoto({ kind: 'design', key: 'd' }, new Blob(['x']))
+    expect((await db.designs.get('d'))?.photoIds).toEqual(['orig', 'phone-new'])
+    expect(vi.mocked(addImageFromFile).mock.calls[0][3]).toEqual({ preserveResolution: true })
+
+    vi.mocked(addImageFromFile).mockImplementation(async () => {
+      const rec = { ...img('small', Date.now()), width: 1200, height: 1600 }
+      await putEntity('images', rec)
+      return rec
+    })
+    await expect(addPhonePhoto({ kind: 'design', key: 'd' }, new Blob(['x']))).rejects.toThrow('2048')
+    expect((await db.designs.get('d'))?.photoIds).toEqual(['orig', 'phone-new'])
+    expect(await db.images.get('small')).toBeUndefined()
   })
 
   it('plain new photos drop the relist mark (they are Studio shots without the phone cover)', async () => {
