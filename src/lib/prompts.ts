@@ -273,7 +273,7 @@ export function buildPhotoPrompt(input: PhotoPromptInput): string {
         `Create a new, natural listing photo of ${garment}, using the provided product photo as the exact reference for the item.`,
         staged,
         'Keep the garment colour, pattern and details 100% faithful to the original, at a true-to-life scale for the setting, with balanced lighting and white balance.',
-        `Output as a sharp, well-lit photo that looks like a genuine second-hand listing photo, ${aspect}, showing only the item and its setting with clean, unmarked surfaces.`,
+        `Output as a sharp, well-lit photo that looks like a genuine second-hand listing photo, ${aspect}, with the item's own prints and labels exactly as in the reference and plain, unbranded surroundings.`,
         input.customNotes?.trim() ? `Additional: ${input.customNotes.trim()}` : '',
       ]
         .filter(Boolean)
