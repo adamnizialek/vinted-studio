@@ -43,7 +43,8 @@ if (cmd === 'check') {
       const [orderNo, units] = s.split(':')
       return { orderNo, units: units ? Number(units) : undefined }
     })
-  if (!want.length || want.some((w) => w.units != null && !(w.units > 0))) fail('użycie: check <nr>[:<sztuk>][,…]')
+  if (!want.length || want.some((w) => !/^\d{10,}$/.test(w.orderNo) || (w.units != null && !(w.units > 0))))
+    fail('użycie: check <nr>[:<sztuk>][,…] (nr = numer zamówienia, same cyfry)')
   const { missing, short, stillIncoming } = orderStockStatus(want, (await load()).products)
   for (const n of missing) console.log(`brak w Magazynie: ${n}`)
   for (const n of short) console.log(`za mało sztuk w Magazynie: ${n}`)

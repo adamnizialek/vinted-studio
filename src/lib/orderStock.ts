@@ -65,17 +65,24 @@ const norm = (s: string) => s.trim().replace(/\s+/g, ' ').toLowerCase()
 /** Units already standing for this order: by our import key, or a hand entry whose note names the order. */
 function unitsOfOrder(orderNo: string, products: Product[]): Product[] {
   const prefix = `${ORDER_IMPORT_PREFIX}${orderNo}:`
+  assertOrderNo(orderNo)
   // The number as a whole digit run, never digits inside a longer number or a date.
-  const named = new RegExp(`(^|\\D)${orderNo.replace(/\D/g, '')}(\\D|$)`)
+  const named = new RegExp(`(^|\\D)${orderNo}(\\D|$)`)
   return products.filter((p) => p.importKey?.startsWith(prefix) || named.test(p.notes ?? ''))
 }
 
-/** Size as the app compares it: trimmed, case- and space-insensitive ("42", " 42", "eu 42" → "42"). */
+/** An order number is a run of 10+ digits; anything else would match unrelated notes, so refuse it. */
+export function assertOrderNo(orderNo: string): void {
+  if (!/^\d{10,}$/.test(orderNo)) throw new Error(`not an order number: "${orderNo}"`)
+}
+
+/** Size key: trimmed, case- and space-insensitive, "EU" prefix dropped ("42", " 42", "eu 42" → "42"). */
 export const sizeKeyOf = (s: string | undefined) =>
   (s ?? '').trim().toLowerCase().replace(/\s+/g, '').replace(/^eu/, '')
 
-/** A note naming some order (an order number is a long run of digits): such a unit belongs to that order. */
-const namesAnOrder = (notes: string | undefined) => /\d{10,}/.test(notes ?? '')
+/** A note naming some supplier order (AliExpress numbers are 16 digits; tracking and phone numbers
+ *  are shorter): such a unit belongs to that order. */
+const namesAnOrder = (notes: string | undefined) => /(^|\D)\d{15,}(\D|$)/.test(notes ?? '')
 
 /**
  * Whether these delivered orders stand in Magazyn. Each entry is an order number, optionally with

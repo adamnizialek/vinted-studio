@@ -67,7 +67,7 @@ describe('planOrderStock', () => {
   })
 
   it('creates the model with its photo when none matches', () => {
-    const o = order({ orderNo: '1', title: 'Kowbojki czarne', total: 640.97, lines: [{ size: '43', qty: 4 }], photoId: 'imgB' })
+    const o = order({ orderNo: '1111111111111111', title: 'Kowbojki czarne', total: 640.97, lines: [{ size: '43', qty: 4 }], photoId: 'imgB' })
     const plan = planOrderStock([o], [], [chelsea], opts())
     expect(plan.newDesigns).toHaveLength(1)
     expect(plan.newDesigns[0]).toMatchObject({ name: 'Kowbojki czarne', photoIds: ['imgB'] })
@@ -75,8 +75,8 @@ describe('planOrderStock', () => {
   })
 
   it('puts two orders of the same new model under one model', () => {
-    const a = order({ orderNo: '1', title: 'Kowbojki czarne', total: 640.97, lines: [{ size: '43', qty: 4 }] })
-    const b = order({ orderNo: '2', title: 'Kowbojki czarne', total: 474.13, lines: [{ size: '44', qty: 1 }, { size: '42', qty: 2 }] })
+    const a = order({ orderNo: '1111111111111111', title: 'Kowbojki czarne', total: 640.97, lines: [{ size: '43', qty: 4 }] })
+    const b = order({ orderNo: '3333333333333333', title: 'Kowbojki czarne', total: 474.13, lines: [{ size: '44', qty: 1 }, { size: '42', qty: 2 }] })
     const plan = planOrderStock([a, b], [], [], opts())
     expect(plan.newDesigns).toHaveLength(1)
     expect(plan.newProducts).toHaveLength(7)
@@ -156,6 +156,21 @@ describe('planOrderStock', () => {
     const plan = planOrderStock([order()], otherOrder, [chelsea], opts())
     expect(plan.promoted).toEqual([])
     expect(plan.newProducts).toHaveLength(5)
+  })
+
+  it('refuses anything that is not an order number instead of matching every unit', () => {
+    const anyUnit = unit({ id: 'z', designId: 'dChelsea', status: 'incoming' })
+    expect(() => planOrderStock([order({ orderNo: 'ABC' })], [anyUnit], [chelsea], opts())).toThrow(/ABC/)
+    expect(() => orderStockStatus([{ orderNo: '' }], [anyUnit])).toThrow()
+  })
+
+  it('still claims an untagged hand entry whose note holds a tracking number', () => {
+    const hand = Array.from({ length: 2 }, (_, i) =>
+      unit({ id: `t${i}`, designId: 'dChelsea', sizeLabel: '42', status: 'incoming', notes: 'przesyłka LP00123456789CN' }),
+    )
+    const plan = planOrderStock([order()], hand, [chelsea], opts())
+    expect(plan.promoted).toHaveLength(2)
+    expect(plan.newProducts).toHaveLength(3)
   })
 
   it('keeps the exact total when hand entries without a price are promoted', () => {
