@@ -17,6 +17,7 @@ import {
   DEFAULT_TEXT_MODEL,
 } from '@/lib/constants'
 import { uid } from '@/lib/id'
+import { ORDER_IMPORT_PREFIX } from '@/lib/orderStock'
 import {
   listingsFor,
   listingsFromProducts,
@@ -521,9 +522,14 @@ export async function clearAllData(): Promise<void> {
   )
 }
 
-/** Przedmiot z importu, którego usunięcie jest bezpieczne (brak własnej pracy: zdjęć). */
-const isImportedProduct = (p: Product) =>
-  p.importKey != null && (p.photoIds?.length ?? 0) === 0 && (p.generatedPhotoIds?.length ?? 0) === 0
+/** Przedmiot z importu, którego usunięcie jest bezpieczne (brak własnej pracy: zdjęć).
+ *  Sztuki z dostarczonych zamówień (scripts/stock.ts, klucz `aliexpress:…`) to prawdziwy towar
+ *  z kosztem zakupu, nie próbny import: „Wyczyść zaimportowane” ich nie rusza. */
+export const isImportedProduct = (p: Product) =>
+  p.importKey != null &&
+  !p.importKey.startsWith(ORDER_IMPORT_PREFIX) &&
+  (p.photoIds?.length ?? 0) === 0 &&
+  (p.generatedPhotoIds?.length ?? 0) === 0
 
 /** Liczy wiersze pochodzące z importu (z `importKey`), które usunąłby `clearImportedData`. */
 export async function countImportedData(): Promise<{ sales: number; expenses: number; products: number }> {
