@@ -65,22 +65,34 @@ const norm = (s: string) => s.trim().replace(/\s+/g, ' ').toLowerCase()
 /** Units already standing for this order: by our import key, or a hand entry whose note names the order. */
 function unitsOfOrder(orderNo: string, products: Product[]): Product[] {
   const prefix = `${ORDER_IMPORT_PREFIX}${orderNo}:`
-  return products.filter((p) => p.importKey?.startsWith(prefix) || (p.notes ?? '').includes(orderNo))
+  // The number as a whole digit run, never digits inside a longer number or a date.
+  const named = new RegExp(`(^|\\D)${orderNo.replace(/\D/g, '')}(\\D|$)`)
+  return products.filter((p) => p.importKey?.startsWith(prefix) || named.test(p.notes ?? ''))
 }
 
+/** Size as the app compares it: trimmed, case- and space-insensitive ("42", " 42", "eu 42" → "42"). */
+export const sizeKeyOf = (s: string | undefined) =>
+  (s ?? '').trim().toLowerCase().replace(/\s+/g, '').replace(/^eu/, '')
+
+/** A note naming some order (an order number is a long run of digits): such a unit belongs to that order. */
+const namesAnOrder = (notes: string | undefined) => /\d{10,}/.test(notes ?? '')
+
 /**
- * Whether these delivered orders stand in Magazyn: `missing` has no unit at all,
+ * Whether these delivered orders stand in Magazyn. Each entry is an order number, optionally with
+ * the units ordered (`{ orderNo, units }`): `missing` has no unit at all, `short` fewer than ordered,
  * `stillIncoming` has units still marked "Zamówione".
  */
-export function orderStockStatus(orderNos: string[], products: Product[]) {
+export function orderStockStatus(orders: { orderNo: string; units?: number }[], products: Product[]) {
   const missing: string[] = []
+  const short: string[] = []
   const stillIncoming: string[] = []
-  for (const no of orderNos) {
-    const units = unitsOfOrder(no, products)
-    if (units.length === 0) missing.push(no)
-    else if (units.some((p) => p.status === 'incoming')) stillIncoming.push(no)
+  for (const { orderNo, units: ordered } of orders) {
+    const units = unitsOfOrder(orderNo, products)
+    if (units.length === 0) missing.push(orderNo)
+    else if (ordered != null && units.length < ordered) short.push(orderNo)
+    else if (units.some((p) => p.status === 'incoming')) stillIncoming.push(orderNo)
   }
-  return { missing, stillIncoming }
+  return { missing, short, stillIncoming }
 }
 
 function noteFor(o: DeliveredOrder): string {
@@ -135,31 +147,34 @@ export function planOrderStock(
     const costs = unitCosts(o.total, units)
     const note = noteFor(o)
     let costAt = 0
-    // Units of this order entered without a size count towards its lines in order.
-    let sizeless = ofOrder.filter((p) => !p.sizeLabel).length
+    // Units of this order with no size, or a size matching none of its lines, count towards its
+    // lines in order, so the order never ends up with more units than it had.
+    const lineKeys = new Set(o.lines.map((l) => sizeKeyOf(l.size)))
+    let unplaced = ofOrder.filter((p) => !lineKeys.has(sizeKeyOf(p.sizeLabel))).length
     for (const line of o.lines) {
       const lineCosts = costs.slice(costAt, costAt + line.qty)
       costAt += line.qty
-      const sized = ofOrder.filter((p) => p.sizeLabel === line.size).length
-      const fromSizeless = Math.min(sizeless, Math.max(0, line.qty - sized))
-      sizeless -= fromSizeless
-      const have = sized + fromSizeless
+      const key = sizeKeyOf(line.size)
+      const sized = ofOrder.filter((p) => sizeKeyOf(p.sizeLabel) === key).length
+      const fromUnplaced = Math.min(unplaced, Math.max(0, line.qty - sized))
+      unplaced -= fromUnplaced
+      const have = sized + fromUnplaced
       let need = line.qty - have
       if (need <= 0) continue
 
-      // Hand entries of this model and size marked "Zamówione" with no order of their own are
-      // these pairs: move them to "W magazynie" (and name the order) instead of adding twice.
+      // Hand entries of this model and size marked "Zamówione" that name no order are these
+      // pairs: move them to "W magazynie" (and name this order) instead of adding twice.
       if (design) {
         const handIncoming = [...current.values()].filter(
           (p) =>
             p.designId === design!.id &&
-            p.sizeLabel === line.size &&
+            sizeKeyOf(p.sizeLabel) === key &&
             p.status === 'incoming' &&
             !p.importKey?.startsWith(ORDER_IMPORT_PREFIX) &&
-            !/AliExpress \d{10,}/.test(p.notes ?? ''),
+            !namesAnOrder(p.notes),
         )
         for (const p of handIncoming.slice(0, need)) {
-          promote({ ...p, purchasePrice: p.purchasePrice ?? lineCosts[0] }, note)
+          promote({ ...p, purchasePrice: p.purchasePrice ?? lineCosts[line.qty - need] }, note)
           need--
         }
       }

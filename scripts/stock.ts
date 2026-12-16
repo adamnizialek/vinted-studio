@@ -8,7 +8,7 @@
 // Uruchomienie (Node 22.18+/24, bez kompilacji):
 //   node scripts/stock.ts plan --json zamowienia.json     # co by się zmieniło (tylko odczyt)
 //   node scripts/stock.ts add  --json zamowienia.json     # zapis + sprawdzenie na serwerze
-//   node scripts/stock.ts check <nr>[,<nr>…]               # exit 0 gdy wszystkie są „W magazynie”
+//   node scripts/stock.ts check <nr>[:<sztuk>][,…]         # exit 0 gdy wszystkie są „W magazynie”
 //
 // zamowienia.json: tablica DeliveredOrder (src/lib/orderStock.ts) z opcjonalnym
 //   "photo": { "url": "<pełne zdjęcie>", "thumbUrl": "<miniatura ≤ 400 px>", "width": 800, "height": 800 }
@@ -32,15 +32,24 @@ async function load() {
   return { cursor, products: live<Product>(pull.products), designs: live<Design>(pull.designs) }
 }
 
-// `check <nr>[,<nr>…]`: read-only; exit 0 only when every order stands in Magazyn and none is still „Zamówione”.
+// `check <nr>[:<sztuk>][,…]`: read-only; exit 0 only when every order stands in Magazyn (with at least
+// that many units when given) and none is still „Zamówione”.
 if (cmd === 'check') {
-  const nos = (args[1] ?? '').split(',').map((s) => s.trim()).filter(Boolean)
-  if (!nos.length) fail('podaj numery zamówień: check <nr>[,<nr>…]')
-  const { missing, stillIncoming } = orderStockStatus(nos, (await load()).products)
+  const want = (args[1] ?? '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .map((s) => {
+      const [orderNo, units] = s.split(':')
+      return { orderNo, units: units ? Number(units) : undefined }
+    })
+  if (!want.length || want.some((w) => w.units != null && !(w.units > 0))) fail('użycie: check <nr>[:<sztuk>][,…]')
+  const { missing, short, stillIncoming } = orderStockStatus(want, (await load()).products)
   for (const n of missing) console.log(`brak w Magazynie: ${n}`)
+  for (const n of short) console.log(`za mało sztuk w Magazynie: ${n}`)
   for (const n of stillIncoming) console.log(`nadal „Zamówione”: ${n}`)
-  if (missing.length || stillIncoming.length) process.exit(1)
-  console.log(`wszystkie ${nos.length} zamówienia są w Magazynie`)
+  if (missing.length || short.length || stillIncoming.length) process.exit(1)
+  console.log(`wszystkie ${want.length} zamówienia są w Magazynie`)
   process.exit(0)
 }
 

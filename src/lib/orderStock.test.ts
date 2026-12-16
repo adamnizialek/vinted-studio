@@ -129,11 +129,40 @@ describe('planOrderStock', () => {
   })
 
   it('reports an order as missing until its units exist, and as still incoming until they arrive', () => {
-    expect(orderStockStatus(['3078293231286606'], [])).toEqual({ missing: ['3078293231286606'], stillIncoming: [] })
-    const incoming = unit({ notes: 'AliExpress 3078293231286606', status: 'incoming' })
-    expect(orderStockStatus(['3078293231286606'], [incoming]).stillIncoming).toEqual(['3078293231286606'])
+    const A = [{ orderNo: '3078293231286606', units: 5 }]
+    expect(orderStockStatus(A, [])).toEqual({ missing: ['3078293231286606'], short: [], stillIncoming: [] })
+    const incoming = Array.from({ length: 5 }, (_, i) => unit({ id: `i${i}`, notes: 'AliExpress 3078293231286606', status: 'incoming' }))
+    expect(orderStockStatus(A, incoming).stillIncoming).toEqual(['3078293231286606'])
+    expect(orderStockStatus(A, incoming.slice(0, 1).map((p) => ({ ...p, status: 'in_stock' as const }))).short).toEqual([
+      '3078293231286606',
+    ])
     const added = planOrderStock([order()], [], [chelsea], opts()).newProducts
-    expect(orderStockStatus(['3078293231286606'], added)).toEqual({ missing: [], stillIncoming: [] })
+    expect(orderStockStatus(A, added)).toEqual({ missing: [], short: [], stillIncoming: [] })
+  })
+
+  it('reads a size written differently ("EU 42") as the same size, never doubling the order', () => {
+    const hand = Array.from({ length: 5 }, (_, i) =>
+      unit({ id: `h${i}`, designId: 'dChelsea', sizeLabel: 'EU 42', status: 'incoming', notes: 'AliExpress 3078293231286606' }),
+    )
+    const plan = planOrderStock([order()], hand, [chelsea], opts())
+    expect(plan.newProducts).toEqual([])
+    expect(plan.promoted).toHaveLength(5)
+  })
+
+  it("never claims another order's hand entries, whatever words its note uses", () => {
+    const otherOrder = Array.from({ length: 2 }, (_, i) =>
+      unit({ id: `b${i}`, designId: 'dChelsea', sizeLabel: '42', status: 'incoming', notes: 'zamówienie 2222222222222222' }),
+    )
+    const plan = planOrderStock([order()], otherOrder, [chelsea], opts())
+    expect(plan.promoted).toEqual([])
+    expect(plan.newProducts).toHaveLength(5)
+  })
+
+  it('keeps the exact total when hand entries without a price are promoted', () => {
+    const hand = Array.from({ length: 3 }, (_, i) => unit({ id: `h${i}`, designId: 'dChelsea', sizeLabel: '42', status: 'incoming' }))
+    const plan = planOrderStock([order({ total: 100.01 })], hand, [chelsea], opts())
+    const cents = [...plan.promoted, ...plan.newProducts].reduce((s, p) => s + Math.round((p.purchasePrice ?? 0) * 100), 0)
+    expect(cents).toBe(10001)
   })
 
   it('is never treated as a throw-away import by "Wyczyść zaimportowane"', async () => {
