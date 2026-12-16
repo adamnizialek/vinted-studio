@@ -55,7 +55,9 @@ const orders = JSON.parse(readFileSync(jsonPath, 'utf8')) as OrderInput[]
 async function fetchBytes(url: string): Promise<{ bytes: Buffer; mime: string }> {
   const res = await fetch(url)
   if (!res.ok) fail(`zdjęcie ${url}: HTTP ${res.status}`)
-  return { bytes: Buffer.from(await res.arrayBuffer()), mime: res.headers.get('content-type')?.split(';')[0] || 'image/jpeg' }
+  const mime = res.headers.get('content-type')?.split(';')[0].trim() ?? ''
+  if (!mime.startsWith('image/')) fail(`zdjęcie ${url}: to nie obraz (${mime || 'brak typu'})`)
+  return { bytes: Buffer.from(await res.arrayBuffer()), mime }
 }
 
 const pln = (n: number) => n.toFixed(2).replace('.', ',') + ' zł'
@@ -88,6 +90,10 @@ async function main() {
   if (cmd === 'plan') return
 
   if (!plan.newProducts.length && !plan.promoted.length) return console.log('nic do zapisania')
+  // A new model without a photo is almost always a near-miss on an existing model's name:
+  // refuse it, so the order gets its designId instead of a second, photo-less model.
+  const bare = plan.newDesigns.filter((d) => d.photoIds.length === 0)
+  if (bare.length) fail(`nowy model bez zdjęcia („${bare[0].name.slice(0, 50)}”): podaj designId istniejącego modelu albo photo`)
 
   // Photos first (bytes to R2, then the record), so a model never points at a missing image.
   const images: ImageRecord[] = []

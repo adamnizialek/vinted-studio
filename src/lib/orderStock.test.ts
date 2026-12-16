@@ -90,11 +90,42 @@ describe('planOrderStock', () => {
     expect(again.alreadyInStock).toEqual(['3078293231286606'])
   })
 
-  it('treats a hand-entered unit whose note names the order as already there, and moves it from Zamówione to W magazynie', () => {
-    const handEntered = unit({ id: 'h1', designId: 'dChelsea', status: 'incoming', notes: 'zamówienie 3078293231286606' })
-    const plan = planOrderStock([order()], [handEntered], [chelsea], opts())
+  it('treats hand-entered units whose note names the order as already there, and moves them from Zamówione to W magazynie', () => {
+    const hand = Array.from({ length: 5 }, (_, i) =>
+      unit({ id: `h${i}`, designId: 'dChelsea', sizeLabel: '42', status: 'incoming', notes: 'zamówienie 3078293231286606' }),
+    )
+    const plan = planOrderStock([order()], hand, [chelsea], opts())
     expect(plan.newProducts).toEqual([])
-    expect(plan.promoted).toEqual([{ ...handEntered, status: 'in_stock', updatedAt: 1000 }])
+    expect(plan.promoted.map((p) => [p.id, p.status])).toEqual(hand.map((h) => [h.id, 'in_stock']))
+  })
+
+  it('completes a partly entered order: 1 of 5 pairs there (no size given), the other 4 added', () => {
+    const one = unit({ id: 'h1', designId: 'dChelsea', status: 'in_stock', notes: 'AliExpress 3078293231286606' })
+    const plan = planOrderStock([order()], [one], [chelsea], opts())
+    expect(plan.newProducts).toHaveLength(4)
+    expect(plan.promoted).toEqual([])
+  })
+
+  it('promotes hand-entered Zamówione pairs of the same model and size even without the order number, instead of doubling them', () => {
+    const hand = Array.from({ length: 3 }, (_, i) =>
+      unit({ id: `h${i}`, designId: 'dChelsea', sizeLabel: '42', status: 'incoming' }),
+    )
+    const otherSize = unit({ id: 'x', designId: 'dChelsea', sizeLabel: '43', status: 'incoming' })
+    const plan = planOrderStock([order()], [...hand, otherSize], [chelsea], opts())
+    expect(plan.promoted.map((p) => p.id)).toEqual(['h0', 'h1', 'h2'])
+    for (const p of plan.promoted) expect(p.notes).toContain('3078293231286606')
+    expect(plan.newProducts).toHaveLength(2)
+    // A second run sees all 5 and does nothing.
+    const after = [...plan.promoted, otherSize, ...plan.newProducts]
+    const again = planOrderStock([order()], after, [chelsea], opts())
+    expect(again.newProducts).toEqual([])
+    expect(again.promoted).toEqual([])
+  })
+
+  it('counts the same order number twice in one file once', () => {
+    const plan = planOrderStock([order(), order()], [], [chelsea], opts())
+    expect(plan.newProducts).toHaveLength(5)
+    expect(plan.alreadyInStock).toEqual(['3078293231286606'])
   })
 
   it('reports an order as missing until its units exist, and as still incoming until they arrive', () => {
@@ -103,6 +134,13 @@ describe('planOrderStock', () => {
     expect(orderStockStatus(['3078293231286606'], [incoming]).stillIncoming).toEqual(['3078293231286606'])
     const added = planOrderStock([order()], [], [chelsea], opts()).newProducts
     expect(orderStockStatus(['3078293231286606'], added)).toEqual({ missing: [], stillIncoming: [] })
+  })
+
+  it('is never treated as a throw-away import by "Wyczyść zaimportowane"', async () => {
+    const { isImportedProduct } = await import('@/db/db')
+    const [fromOrder] = planOrderStock([order()], [], [chelsea], opts()).newProducts
+    expect(isImportedProduct(fromOrder)).toBe(false)
+    expect(isImportedProduct(unit({ importKey: 'csv:abc' }))).toBe(true)
   })
 
   it('refuses a model id that is not in Magazyn rather than inventing one', () => {

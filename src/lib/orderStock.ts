@@ -42,7 +42,11 @@ export interface StockPlan {
   alreadyInStock: string[]
 }
 
-export const importKeyFor = (orderNo: string, size: string, n: number) => `aliexpress:${orderNo}:${size}:${n}`
+/** Import keys of units added from delivered orders; see isImportedProduct in db.ts. */
+export const ORDER_IMPORT_PREFIX = 'aliexpress:'
+
+export const importKeyFor = (orderNo: string, size: string, n: number) =>
+  `${ORDER_IMPORT_PREFIX}${orderNo}:${size}:${n}`
 
 /**
  * Landed cost per unit: the order total split evenly, in grosze, with the rounding remainder
@@ -60,7 +64,7 @@ const norm = (s: string) => s.trim().replace(/\s+/g, ' ').toLowerCase()
 
 /** Units already standing for this order: by our import key, or a hand entry whose note names the order. */
 function unitsOfOrder(orderNo: string, products: Product[]): Product[] {
-  const prefix = `aliexpress:${orderNo}:`
+  const prefix = `${ORDER_IMPORT_PREFIX}${orderNo}:`
   return products.filter((p) => p.importKey?.startsWith(prefix) || (p.notes ?? '').includes(orderNo))
 }
 
@@ -99,51 +103,92 @@ export function planOrderStock(
 ): StockPlan {
   const plan: StockPlan = { newDesigns: [], newProducts: [], promoted: [], alreadyInStock: [] }
   const allDesigns = [...designs]
+  // Current view of each unit: planned promotions replace the stored row, planned units join it,
+  // so a repeated order number in one run is seen as already there.
+  const current = new Map(products.map((p) => [p.id, p]))
+  const promote = (p: Product, note?: string) => {
+    const next: Product = {
+      ...p,
+      status: 'in_stock',
+      notes: note && !(p.notes ?? '').includes(note) ? [p.notes, note].filter(Boolean).join('\n') : p.notes,
+      updatedAt: opts.now,
+    }
+    current.set(p.id, next)
+    const i = plan.promoted.findIndex((x) => x.id === p.id)
+    if (i >= 0) plan.promoted[i] = next
+    else plan.promoted.push(next)
+  }
 
   for (const o of orders) {
-    const units = o.lines.reduce((n, l) => n + l.qty, 0)
-    const existing = unitsOfOrder(o.orderNo, products)
-
-    if (existing.length > 0) {
-      // Entered before (by hand or an earlier run): never add twice, only say it arrived.
-      const incoming = existing.filter((p) => p.status === 'incoming')
-      for (const p of incoming) plan.promoted.push({ ...p, status: 'in_stock', updatedAt: opts.now })
-      if (incoming.length === 0) plan.alreadyInStock.push(o.orderNo)
-      continue
-    }
+    const before = plan.newProducts.length + plan.promoted.length
+    const ofOrder = unitsOfOrder(o.orderNo, [...current.values()])
+    // Units of this order still "Zamówione": they arrived.
+    for (const p of ofOrder) if (p.status === 'incoming') promote(p)
 
     let design = o.designId
       ? allDesigns.find((d) => d.id === o.designId)
-      : allDesigns.find((d) => norm(d.name) === norm(o.title))
+      : (allDesigns.find((d) => d.id === ofOrder.find((p) => p.designId)?.designId) ??
+        allDesigns.find((d) => norm(d.name) === norm(o.title)))
     if (o.designId && !design) throw new Error(`model ${o.designId} (order ${o.orderNo}) not in Magazyn`)
-    if (!design) {
-      design = {
-        id: opts.newId(),
-        name: o.title,
-        color: o.color,
-        tags: [],
-        photoIds: o.photoId ? [o.photoId] : [],
-        generatedPhotoIds: [],
-        descriptions: [],
-        createdAt: opts.now,
-        updatedAt: opts.now,
-      }
-      allDesigns.push(design)
-      plan.newDesigns.push(design)
-    }
 
+    const units = o.lines.reduce((n, l) => n + l.qty, 0)
     const costs = unitCosts(o.total, units)
     const note = noteFor(o)
-    let i = 0
+    let costAt = 0
+    // Units of this order entered without a size count towards its lines in order.
+    let sizeless = ofOrder.filter((p) => !p.sizeLabel).length
     for (const line of o.lines) {
-      for (let n = 1; n <= line.qty; n++) {
-        plan.newProducts.push({
+      const lineCosts = costs.slice(costAt, costAt + line.qty)
+      costAt += line.qty
+      const sized = ofOrder.filter((p) => p.sizeLabel === line.size).length
+      const fromSizeless = Math.min(sizeless, Math.max(0, line.qty - sized))
+      sizeless -= fromSizeless
+      const have = sized + fromSizeless
+      let need = line.qty - have
+      if (need <= 0) continue
+
+      // Hand entries of this model and size marked "Zamówione" with no order of their own are
+      // these pairs: move them to "W magazynie" (and name the order) instead of adding twice.
+      if (design) {
+        const handIncoming = [...current.values()].filter(
+          (p) =>
+            p.designId === design!.id &&
+            p.sizeLabel === line.size &&
+            p.status === 'incoming' &&
+            !p.importKey?.startsWith(ORDER_IMPORT_PREFIX) &&
+            !/AliExpress \d{10,}/.test(p.notes ?? ''),
+        )
+        for (const p of handIncoming.slice(0, need)) {
+          promote({ ...p, purchasePrice: p.purchasePrice ?? lineCosts[0] }, note)
+          need--
+        }
+      }
+      if (need <= 0) continue
+
+      if (!design) {
+        design = {
+          id: opts.newId(),
+          name: o.title,
+          color: o.color,
+          tags: [],
+          photoIds: o.photoId ? [o.photoId] : [],
+          generatedPhotoIds: [],
+          descriptions: [],
+          createdAt: opts.now,
+          updatedAt: opts.now,
+        }
+        allDesigns.push(design)
+        plan.newDesigns.push(design)
+      }
+      for (let k = 0; k < need; k++) {
+        const n = line.qty - need + k + 1
+        const unit: Product = {
           id: opts.newId(),
           // Units of a model read name, brand and photos from the model; their own stay empty.
           name: '',
           sizeLabel: line.size,
           condition: DEFAULT_CONDITION,
-          purchasePrice: costs[i++],
+          purchasePrice: lineCosts[n - 1],
           currency: 'PLN',
           quantity: 1,
           status: 'in_stock',
@@ -156,9 +201,12 @@ export function planOrderStock(
           importKey: importKeyFor(o.orderNo, line.size, n),
           createdAt: opts.now,
           updatedAt: opts.now,
-        })
+        }
+        current.set(unit.id, unit)
+        plan.newProducts.push(unit)
       }
     }
+    if (plan.newProducts.length + plan.promoted.length === before) plan.alreadyInStock.push(o.orderNo)
   }
   return plan
 }
