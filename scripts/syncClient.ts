@@ -7,7 +7,7 @@ import { join } from 'node:path'
 export const BASE = (process.env.VINTED_STUDIO_URL ?? 'https://vinted-studio.pages.dev').replace(/\/$/, '')
 
 export function fail(msg: string): never {
-  console.error(`drafts: ${msg}`)
+  console.error(`${process.argv[1]?.split(/[\\/]/).pop()?.replace(/\.ts$/, '') ?? 'vinted-studio'}: ${msg}`)
   process.exit(1)
 }
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Design, Product } from '../db/types'
-import { importKeyFor, planOrderStock, unitCosts, type DeliveredOrder } from './orderStock'
+import { importKeyFor, orderStockStatus, planOrderStock, unitCosts, type DeliveredOrder } from './orderStock'
 
 const ids = () => {
   let n = 0
@@ -95,6 +95,14 @@ describe('planOrderStock', () => {
     const plan = planOrderStock([order()], [handEntered], [chelsea], opts())
     expect(plan.newProducts).toEqual([])
     expect(plan.promoted).toEqual([{ ...handEntered, status: 'in_stock', updatedAt: 1000 }])
+  })
+
+  it('reports an order as missing until its units exist, and as still incoming until they arrive', () => {
+    expect(orderStockStatus(['3078293231286606'], [])).toEqual({ missing: ['3078293231286606'], stillIncoming: [] })
+    const incoming = unit({ notes: 'AliExpress 3078293231286606', status: 'incoming' })
+    expect(orderStockStatus(['3078293231286606'], [incoming]).stillIncoming).toEqual(['3078293231286606'])
+    const added = planOrderStock([order()], [], [chelsea], opts()).newProducts
+    expect(orderStockStatus(['3078293231286606'], added)).toEqual({ missing: [], stillIncoming: [] })
   })
 
   it('refuses a model id that is not in Magazyn rather than inventing one', () => {

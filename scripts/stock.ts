@@ -8,6 +8,7 @@
 // Uruchomienie (Node 22.18+/24, bez kompilacji):
 //   node scripts/stock.ts plan --json zamowienia.json     # co by się zmieniło (tylko odczyt)
 //   node scripts/stock.ts add  --json zamowienia.json     # zapis + sprawdzenie na serwerze
+//   node scripts/stock.ts check <nr>[,<nr>…]               # exit 0 gdy wszystkie są „W magazynie”
 //
 // zamowienia.json: tablica DeliveredOrder (src/lib/orderStock.ts) z opcjonalnym
 //   "photo": { "url": "<pełne zdjęcie>", "thumbUrl": "<miniatura ≤ 400 px>", "width": 800, "height": 800 }
@@ -16,7 +17,7 @@
 import { readFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import type { Design, ImageRecord, Product } from '../src/db/types.ts'
-import { planOrderStock, type DeliveredOrder } from '../src/lib/orderStock.ts'
+import { orderStockStatus, planOrderStock, type DeliveredOrder } from '../src/lib/orderStock.ts'
 import { BASE, fail, live, sync, token } from './syncClient.ts'
 
 interface OrderInput extends DeliveredOrder {
@@ -25,18 +26,31 @@ interface OrderInput extends DeliveredOrder {
 
 const args = process.argv.slice(2)
 const cmd = args[0]
-const jsonPath = args[args.indexOf('--json') + 1]
-if (!['plan', 'add'].includes(cmd) || !args.includes('--json') || !jsonPath) {
-  console.log(readFileSync(new URL(import.meta.url), 'utf8').split('\n').slice(1, 15).join('\n'))
-  process.exit(cmd ? 1 : 0)
-}
-
-const orders = JSON.parse(readFileSync(jsonPath, 'utf8')) as OrderInput[]
 
 async function load() {
   const { cursor, pull } = await sync({ cursor: 0 })
   return { cursor, products: live<Product>(pull.products), designs: live<Design>(pull.designs) }
 }
+
+// `check <nr>[,<nr>…]`: read-only; exit 0 only when every order stands in Magazyn and none is still „Zamówione”.
+if (cmd === 'check') {
+  const nos = (args[1] ?? '').split(',').map((s) => s.trim()).filter(Boolean)
+  if (!nos.length) fail('podaj numery zamówień: check <nr>[,<nr>…]')
+  const { missing, stillIncoming } = orderStockStatus(nos, (await load()).products)
+  for (const n of missing) console.log(`brak w Magazynie: ${n}`)
+  for (const n of stillIncoming) console.log(`nadal „Zamówione”: ${n}`)
+  if (missing.length || stillIncoming.length) process.exit(1)
+  console.log(`wszystkie ${nos.length} zamówienia są w Magazynie`)
+  process.exit(0)
+}
+
+const jsonPath = args[args.indexOf('--json') + 1]
+if (!['plan', 'add'].includes(cmd) || !args.includes('--json') || !jsonPath) {
+  console.log(readFileSync(new URL(import.meta.url), 'utf8').split('\n').slice(1, 16).join('\n'))
+  process.exit(cmd ? 1 : 0)
+}
+
+const orders = JSON.parse(readFileSync(jsonPath, 'utf8')) as OrderInput[]
 
 async function fetchBytes(url: string): Promise<{ bytes: Buffer; mime: string }> {
   const res = await fetch(url)

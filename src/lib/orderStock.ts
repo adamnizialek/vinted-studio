@@ -64,6 +64,21 @@ function unitsOfOrder(orderNo: string, products: Product[]): Product[] {
   return products.filter((p) => p.importKey?.startsWith(prefix) || (p.notes ?? '').includes(orderNo))
 }
 
+/**
+ * Whether these delivered orders stand in Magazyn: `missing` has no unit at all,
+ * `stillIncoming` has units still marked "Zamówione".
+ */
+export function orderStockStatus(orderNos: string[], products: Product[]) {
+  const missing: string[] = []
+  const stillIncoming: string[] = []
+  for (const no of orderNos) {
+    const units = unitsOfOrder(no, products)
+    if (units.length === 0) missing.push(no)
+    else if (units.some((p) => p.status === 'incoming')) stillIncoming.push(no)
+  }
+  return { missing, stillIncoming }
+}
+
 function noteFor(o: DeliveredOrder): string {
   return [
     `AliExpress ${o.orderNo}`,
