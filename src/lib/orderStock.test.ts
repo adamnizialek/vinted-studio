@@ -1,0 +1,103 @@
+import { describe, expect, it } from 'vitest'
+import type { Design, Product } from '../db/types'
+import { importKeyFor, planOrderStock, unitCosts, type DeliveredOrder } from './orderStock'
+
+const ids = () => {
+  let n = 0
+  return () => `id${++n}`
+}
+const opts = () => ({ now: 1000, newId: ids() })
+
+const chelsea: Design = {
+  id: 'dChelsea',
+  name: 'Męskie buty Chelsea, czarne',
+  tags: [],
+  photoIds: ['img1'],
+  generatedPhotoIds: [],
+  descriptions: [],
+  createdAt: 1,
+  updatedAt: 1,
+}
+
+const unit = (over: Partial<Product>): Product => ({
+  id: 'u',
+  name: '',
+  condition: 'nowy_bez_metki',
+  currency: 'PLN',
+  quantity: 1,
+  status: 'in_stock',
+  photoIds: [],
+  generatedPhotoIds: [],
+  descriptions: [],
+  tags: [],
+  createdAt: 1,
+  updatedAt: 1,
+  ...over,
+})
+
+const order = (over: Partial<DeliveredOrder> = {}): DeliveredOrder => ({
+  orderNo: '3078293231286606',
+  orderedAt: '2026-11-28',
+  title: 'Męskie buty Chelsea, czarne',
+  total: 826.16,
+  lines: [{ size: '42', qty: 5 }],
+  ...over,
+})
+
+describe('unitCosts', () => {
+  it('splits the order total so the units add up to it exactly', () => {
+    const c = unitCosts(474.13, 3)
+    expect(c).toEqual([158.05, 158.04, 158.04])
+    expect(Math.round(c.reduce((a, b) => a + b, 0) * 100)).toBe(47413)
+  })
+  it('gives nothing for no units', () => expect(unitCosts(10, 0)).toEqual([]))
+})
+
+describe('planOrderStock', () => {
+  it('adds one in-stock unit per pair under the matching model, landed cost and order note on each', () => {
+    const plan = planOrderStock([order()], [], [chelsea], opts())
+    expect(plan.newDesigns).toEqual([])
+    expect(plan.newProducts).toHaveLength(5)
+    for (const p of plan.newProducts) {
+      expect(p).toMatchObject({ designId: 'dChelsea', sizeLabel: '42', status: 'in_stock', name: '', currency: 'PLN' })
+      expect(p.notes).toContain('3078293231286606')
+    }
+    expect(plan.newProducts.map((p) => p.importKey)).toContain(importKeyFor('3078293231286606', '42', 5))
+    expect(plan.newProducts.reduce((s, p) => s + Math.round((p.purchasePrice ?? 0) * 100), 0)).toBe(82616)
+  })
+
+  it('creates the model with its photo when none matches', () => {
+    const o = order({ orderNo: '1', title: 'Kowbojki czarne', total: 640.97, lines: [{ size: '43', qty: 4 }], photoId: 'imgB' })
+    const plan = planOrderStock([o], [], [chelsea], opts())
+    expect(plan.newDesigns).toHaveLength(1)
+    expect(plan.newDesigns[0]).toMatchObject({ name: 'Kowbojki czarne', photoIds: ['imgB'] })
+    expect(new Set(plan.newProducts.map((p) => p.designId))).toEqual(new Set([plan.newDesigns[0].id]))
+  })
+
+  it('puts two orders of the same new model under one model', () => {
+    const a = order({ orderNo: '1', title: 'Kowbojki czarne', total: 640.97, lines: [{ size: '43', qty: 4 }] })
+    const b = order({ orderNo: '2', title: 'Kowbojki czarne', total: 474.13, lines: [{ size: '44', qty: 1 }, { size: '42', qty: 2 }] })
+    const plan = planOrderStock([a, b], [], [], opts())
+    expect(plan.newDesigns).toHaveLength(1)
+    expect(plan.newProducts).toHaveLength(7)
+  })
+
+  it('never adds an order twice: a second run plans nothing', () => {
+    const first = planOrderStock([order()], [], [chelsea], opts())
+    const again = planOrderStock([order()], first.newProducts, [chelsea], opts())
+    expect(again.newProducts).toEqual([])
+    expect(again.promoted).toEqual([])
+    expect(again.alreadyInStock).toEqual(['3078293231286606'])
+  })
+
+  it('treats a hand-entered unit whose note names the order as already there, and moves it from Zamówione to W magazynie', () => {
+    const handEntered = unit({ id: 'h1', designId: 'dChelsea', status: 'incoming', notes: 'zamówienie 3078293231286606' })
+    const plan = planOrderStock([order()], [handEntered], [chelsea], opts())
+    expect(plan.newProducts).toEqual([])
+    expect(plan.promoted).toEqual([{ ...handEntered, status: 'in_stock', updatedAt: 1000 }])
+  })
+
+  it('refuses a model id that is not in Magazyn rather than inventing one', () => {
+    expect(() => planOrderStock([order({ designId: 'nope' })], [], [chelsea], opts())).toThrow(/nope/)
+  })
+})
