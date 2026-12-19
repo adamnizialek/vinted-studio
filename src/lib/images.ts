@@ -80,10 +80,11 @@ export async function processImage(
 
     if (opts.preserveResolution) {
       // Nie dotykamy bajtow — przechowujemy dokladnie to, co zwrocil model.
-      // INWARIANT: tej sciezki uzywamy tylko dla wyjscia modelu (generated/model),
-      // ktore nie ma orientacji EXIF. width/height bierzemy z bitmapy (z orientacja),
-      // wiec dla zdjecia z EXIF orientation byloby zamienione osiami — nie dotyczy
-      // wyjscia Gemini. Uploady uzytkownika ida zawsze sciezka downscale ponizej.
+      // Uzywane dla wyjscia modelu (generated/model) i okladki z telefonu przy kolejnym
+      // wystawieniu (idzie wprost na Vinted, musi zostac >=2K). width/height bierzemy z
+      // bitmapy (juz z orientacja EXIF), czyli wymiary takie, jak zdjecie widac; bajty
+      // zostaja z tagiem orientacji, ktory przegladarki, Vinted i Gemini respektuja.
+      // Pozostale uploady uzytkownika ida sciezka downscale ponizej.
       return {
         blob: source,
         mime: source.type || 'image/png',
@@ -164,8 +165,10 @@ export async function addImageFromFile(
   file: Blob,
   kind: ImageKind,
   links?: { productId?: string; modelId?: string; designId?: string },
+  /** Zdjęcie idzie wprost do ogłoszenia (okładka z telefonu): bez przeskalowania (reguła ≥2K). */
+  opts: { preserveResolution?: boolean } = {},
 ): Promise<ImageRecord> {
-  const p = await processImage(file, { preserveResolution: preservesResolution(kind) })
+  const p = await processImage(file, { preserveResolution: opts.preserveResolution ?? preservesResolution(kind) })
   const rec: ImageRecord = {
     id: uid(),
     blob: p.blob,

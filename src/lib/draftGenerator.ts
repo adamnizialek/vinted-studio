@@ -2,17 +2,21 @@
 // (czyste zdjęcie produktu i opcjonalnie na modelce AI), cena z historii. Zapis w
 // Design/Product.listingDraft — synchronizuje się jak reszta modelu. Wystawia właściciel ręcznie.
 
-import { db, patchEntity } from '@/db/db'
+import { db, deleteEntity, patchEntity } from '@/db/db'
 import type { AppSettings, ID, ListingDraft, Product, Sale } from '@/db/types'
 import { DEFAULT_IMAGE_RESOLUTION, DEFAULT_TEXT_MODEL } from './constants'
 import { extractFromImages, generateImage, type InlineImage } from './gemini'
-import { blobToBase64, getImageBlob } from './images'
+import { addImageFromFile, blobToBase64, getImageBlob } from './images'
 import { saveGeneratedToTarget } from './generatedPhotos'
-import { buildPhotoPrompt } from './prompts'
+import { buildPhotoPrompt, FIRST_DRAFT_SCENE, nextRelistScene, withRelistScene } from './prompts'
 import {
   buildDraftPrompt,
   DRAFT_RESPONSE_SCHEMA,
+  isCoverSize,
+  lastListedAt,
+  RELIST_COVER_MIN_PX,
   parseDraftResponse,
+  relistCoverId,
   suggestDraftPrice,
   type DraftQueueItem,
   type DraftText,
@@ -34,6 +38,12 @@ export interface DraftRunOptions {
   text: boolean
   /** Wygeneruj nowe zdjęcia (inaczej szkic bierze już istniejące zdjęcia AI). */
   photos: boolean
+  /**
+   * Nowy zestaw na kolejne wystawienie: okładka = zdjęcie z telefonu dodane po ostatnim
+   * wystawieniu, zdjęcia AI w następnej scenerii z rotacji i tekst napisany od nowa.
+   * Wymusza nowe zdjęcia i nowy tekst.
+   */
+  relist?: boolean
   sales: Sale[]
   signal?: AbortSignal
   onStep?: (msg: string) => void
@@ -71,10 +81,21 @@ function rawTarget(item: DraftQueueItem): Product {
   return item.units[0]
 }
 
-async function generatePhotos(item: DraftQueueItem, opts: DraftRunOptions): Promise<ID[]> {
+/** Sceneria zdjęć: pierwszy szkic — produkt na czystym tle w „Studio”; kolejne wystawienie — rotacja. */
+interface PhotoLook {
+  sceneId: string
+  /** Produkt ustawiony w scenerii (inaczej czyste tło studyjne). */
+  staged: boolean
+  /** Zdjęcia źródłowe przedmiotu (domyślnie pierwsze dwa oryginały). */
+  sourceIds?: ID[]
+}
+
+const FIRST_LOOK: PhotoLook = { sceneId: FIRST_DRAFT_SCENE, staged: false }
+
+async function generatePhotos(item: DraftQueueItem, opts: DraftRunOptions, look = FIRST_LOOK): Promise<ID[]> {
   const { settings } = opts
   const product = item.product
-  const sourceIds = product.photoIds.slice(0, 2)
+  const sourceIds = look.sourceIds ?? product.photoIds.slice(0, 2)
   const productInputs = await inlines(sourceIds)
   if (!productInputs.length) return []
   const model = opts.modelId ? await db.models.get(opts.modelId) : undefined
@@ -97,7 +118,7 @@ async function generatePhotos(item: DraftQueueItem, opts: DraftRunOptions): Prom
       mode: 'tryOn',
       product,
       model,
-      sceneId: 'studio',
+      sceneId: look.sceneId,
       aspectHint: DRAFT_ASPECT_HINT,
       customNotes: TRUE_TO_ITEM_NOTE,
     })
@@ -118,7 +139,8 @@ async function generatePhotos(item: DraftQueueItem, opts: DraftRunOptions): Prom
   const prompt = buildPhotoPrompt({
     mode: 'enhance',
     product,
-    sceneId: 'studio',
+    sceneId: look.sceneId,
+    staged: look.staged,
     aspectHint: DRAFT_ASPECT_HINT,
     customNotes: TRUE_TO_ITEM_NOTE,
   })
@@ -194,7 +216,14 @@ export async function prepareDraft(item: DraftQueueItem, opts: DraftRunOptions):
     (await db.images.bulkGet(ids)).filter((r): r is NonNullable<typeof r> => !!r).map((r) => r.id)
   let photoIds = await existing(prev?.photoIds ?? item.product.generatedPhotoIds)
   let freshPhotos = false
-  if (opts.photos) {
+  // Kolejne wystawienie: plan sprawdzamy przed płatnym generowaniem (bez okładki — nic nie kosztuje).
+  const relist = opts.relist ? await relistPlan(item) : undefined
+  if (relist) {
+    const fresh = await generatePhotos(item, opts, relist.look)
+    if (!fresh.length) throw new Error('Nie udało się wygenerować zdjęć AI. Spróbuj ponownie.')
+    photoIds = [relist.coverId, ...fresh]
+    freshPhotos = true
+  } else if (opts.photos) {
     const fresh = await generatePhotos(item, opts)
     if (fresh.length) {
       photoIds = fresh
@@ -211,16 +240,19 @@ export async function prepareDraft(item: DraftQueueItem, opts: DraftRunOptions):
     material: prev.material,
     warnings: ownWarningsOut(prev.warnings),
   }
-  if (opts.text || !text) {
+  const newText = opts.text || !!relist
+  if (newText || !text) {
     opts.onStep?.('tytuł i opis')
     // Tekst czyta ORYGINAŁ (prawdziwy przedmiot), a gdy go brak — pierwsze zdjęcie AI.
     const srcIds = item.product.photoIds.length ? item.product.photoIds.slice(0, 2) : photoIds.slice(0, 1)
     const images = await inlines(srcIds)
-    const raw = await extractFromImages(buildDraftPrompt(item, images.length > 0), images, {
+    // Kolejne wystawienie pisze od nowa względem tekstu poprzedniego ogłoszenia.
+    const previous = relist && prev ? { title: prev.title, description: prev.description } : undefined
+    const raw = await extractFromImages(buildDraftPrompt(item, images.length > 0, previous), images, {
       apiKey: settings.geminiApiKey,
       model: settings.textModel || DEFAULT_TEXT_MODEL,
       responseSchema: DRAFT_RESPONSE_SCHEMA,
-      temperature: 0.8,
+      temperature: relist ? 1 : 0.8,
       signal: opts.signal,
     })
     text = parseDraftResponse(raw)
@@ -241,8 +273,11 @@ export async function prepareDraft(item: DraftQueueItem, opts: DraftRunOptions):
     material: text.material,
     ...price,
     photoIds,
-    source: opts.text || !prev ? 'gemini' : prev.source,
-    edited: opts.text || !prev ? undefined : prev.edited,
+    source: newText || !prev ? 'gemini' : prev.source,
+    edited: newText || !prev ? undefined : prev.edited,
+    // Zwykłe nowe zdjęcia (Studio, bez okładki z telefonu) to już nie zestaw na kolejne wystawienie.
+    relistSetAt: relist ? undefined : freshPhotos ? undefined : prev?.relistSetAt,
+    sceneId: relist ? relist.look.sceneId : freshPhotos ? undefined : prev?.sceneId,
     createdAt: prev?.createdAt ?? now,
     updatedAt: now,
   }
@@ -255,7 +290,8 @@ export async function prepareDraft(item: DraftQueueItem, opts: DraftRunOptions):
     let next = draft
     let modelWarnings = text.warnings
     if (latest && latest.updatedAt !== prev?.updatedAt) {
-      const keepText = !opts.text || latest.source !== 'gemini' || !!latest.edited
+      // Zestaw na kolejne wystawienie zawsze ma nowy tekst: stary to ten z poprzedniego ogłoszenia.
+      const keepText = !relist && (!opts.text || latest.source !== 'gemini' || !!latest.edited)
       if (keepText) modelWarnings = ownWarningsOut(latest.warnings)
       next = {
         ...draft,
@@ -282,9 +318,85 @@ export async function prepareDraft(item: DraftQueueItem, opts: DraftRunOptions):
       ...modelWarnings,
       ...(next.price == null ? [NO_PRICE_WARNING] : []),
     ]
-    saved = { ...next, warnings: warnings.length ? warnings : undefined }
+    saved = {
+      ...next,
+      // Stempel przy zapisie: wystawienie odnotowane w trakcie generowania dotyczyło starego zestawu.
+      ...(relist ? { relistSetAt: Date.now() } : {}),
+      warnings: warnings.length ? warnings : undefined,
+    }
     return saved
   })
   if (!saved) throw new Error('Szkic został usunięty w trakcie generowania.')
+  if (relist) await recordScene(item, relist.look.sceneId)
   return saved
+}
+
+/** Model albo samodzielny produkt, do którego należą zdjęcia i historia scenerii. */
+async function ownerOf(item: DraftTarget) {
+  return item.kind === 'design' ? db.designs.get(item.key) : db.products.get(item.key)
+}
+
+export interface RelistPlan {
+  coverId: ID
+  look: PhotoLook
+}
+
+/**
+ * Plan nowego zestawu z bazy: okładka (zdjęcie z telefonu dodane po ostatnim wystawieniu)
+ * i sceneria zdjęć AI (najdawniej użyta). Źródłem zdjęć AI są pozostałe oryginały (zwykle
+ * czyste zdjęcia produktu), a gdy ich brak — samo zdjęcie z telefonu.
+ */
+export async function relistPlan(item: DraftQueueItem): Promise<RelistPlan> {
+  const owner = await ownerOf(item)
+  const originals = (await db.images.bulkGet(owner?.photoIds ?? [])).filter(
+    (r): r is NonNullable<typeof r> => !!r,
+  )
+  const coverId = relistCoverId(originals, lastListedAt(item))
+  if (!coverId) throw new Error('Dodaj zdjęcie z telefonu: będzie okładką nowego ogłoszenia.')
+  const others = originals.map((r) => r.id).filter((id) => id !== coverId)
+  return {
+    coverId,
+    look: {
+      sceneId: nextRelistScene(owner?.listingSceneIds).id,
+      staged: true,
+      sourceIds: (others.length ? others : [coverId]).slice(0, 2),
+    },
+  }
+}
+
+/** Dopisuje scenerię do historii modelu/produktu (rotacja przy następnym wystawieniu). */
+async function recordScene(item: DraftTarget, sceneId: string): Promise<void> {
+  const table = item.kind === 'design' ? db.designs : db.products
+  await db.transaction('rw', table, db.outbox, async () => {
+    const owner = await ownerOf(item)
+    if (!owner) return
+    const listingSceneIds = withRelistScene(owner.listingSceneIds, sceneId)
+    if (item.kind === 'design') await patchEntity('designs', item.key, { listingSceneIds })
+    else await patchEntity('products', item.key, { listingSceneIds })
+  })
+}
+
+/** Zapisuje zdjęcie z telefonu jako oryginał przedmiotu (okładka kolejnego wystawienia). */
+export async function addPhonePhoto(item: DraftTarget, file: Blob): Promise<ID> {
+  const rec = await addImageFromFile(
+    file,
+    'product',
+    item.kind === 'design' ? { designId: item.key } : { productId: item.key },
+    { preserveResolution: true },
+  )
+  if (!isCoverSize(rec)) {
+    await deleteEntity('images', rec.id)
+    throw new Error(
+      `Zdjęcie ma za małą rozdzielczość (${Math.max(rec.width, rec.height)} px, potrzeba co najmniej ${RELIST_COVER_MIN_PX} px). Zrób je aparatem telefonu.`,
+    )
+  }
+  const table = item.kind === 'design' ? db.designs : db.products
+  await db.transaction('rw', table, db.outbox, async () => {
+    const owner = await ownerOf(item)
+    if (!owner) return
+    const photoIds = [...owner.photoIds, rec.id]
+    if (item.kind === 'design') await patchEntity('designs', item.key, { photoIds })
+    else await patchEntity('products', item.key, { photoIds })
+  })
+  return rec.id
 }

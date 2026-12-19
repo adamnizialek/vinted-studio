@@ -82,6 +82,10 @@ export interface Account {
   /** Kiedy Vinted zablokował konto (ms). Zostaje dla historii sprzedaży, ale nie jest
    *  już proponowane do wystawiania (patrz lib/accounts). */
   bannedAt?: number
+  /** Osoba, do której należy konto. Konta z tą samą osobą mają wspólny limit działalności
+   *  nierejestrowanej i jedną ewidencję sprzedaży (patrz lib/accounts). Puste = konto samo
+   *  dla siebie. */
+  owner?: string
   createdAt: number
   updatedAt: number
 }
@@ -150,6 +154,11 @@ export interface ListingDraft {
   source: DraftSource
   /** Właściciel zmienił tytuł/opis w aplikacji (miara Listera: ile wystawionych bez zmian). */
   edited?: boolean
+  /** Kiedy przygotowano nowy zestaw na kolejne wystawienie (okładka z telefonu + zdjęcia AI
+   *  w innej scenerii + nowy tekst). Zestaw jest świeży, dopóki po tej chwili nic nie wystawiono. */
+  relistSetAt?: number
+  /** Sceneria zdjęć AI tego zestawu (id z SCENE_PRESETS). */
+  sceneId?: string
   createdAt: number
   updatedAt: number
 }
@@ -220,6 +229,8 @@ export interface Product {
   importKey?: string
   /** Szkic ogłoszenia samodzielnego produktu (produkt modelu czyta szkic z Design). */
   listingDraft?: ListingDraft
+  /** Scenerie zdjęć AI użyte przy kolejnych wystawieniach (od najstarszej) — rotacja. */
+  listingSceneIds?: string[]
 }
 
 /** Wspolny fason ("Model" w UI) — wspoldzielony przez warianty rozmiarowe.
@@ -243,6 +254,8 @@ export interface Design {
   listings?: DesignListing[]
   /** Szkic ogłoszenia wspólny dla sztuk modelu (rozmiar dochodzi per sztuka). */
   listingDraft?: ListingDraft
+  /** Scenerie zdjęć AI użyte przy kolejnych wystawieniach (od najstarszej) — rotacja. */
+  listingSceneIds?: string[]
   createdAt: number
   updatedAt: number
 }

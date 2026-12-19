@@ -135,6 +135,9 @@ async function main() {
       // Zdjęcia zostają z aplikacji: szkic Listera ich nie zmienia (usunięte odfiltrowuje aplikacja;
       // tu nie, bo świeże zdjęcia mogą jeszcze czekać w kolejce sync telefonu).
       photoIds: prev?.photoIds ?? item.product.generatedPhotoIds,
+      // Zestaw na kolejne wystawienie (okładka z telefonu + scena AI) zostaje świeży mimo nowego tekstu.
+      relistSetAt: prev?.relistSetAt,
+      sceneId: prev?.sceneId,
       warnings: input.warnings?.length ? input.warnings : undefined,
       source: 'lister',
       createdAt: prev?.createdAt ?? now,
