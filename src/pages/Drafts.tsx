@@ -694,7 +694,7 @@ function RelistPanel({
         </p>
       </div>
 
-      <ol className="grid grid-cols-2 gap-1.5 text-xs sm:grid-cols-4">
+      <ol className="grid grid-cols-2 gap-1.5 text-xs">
         {shots.map((s, i) => {
           const scene = sceneById(s.sceneId)
           return (
