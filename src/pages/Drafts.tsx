@@ -200,7 +200,7 @@ export function Drafts() {
         <label className="flex min-w-0 flex-1 items-center gap-2 text-sm">
           <span className="shrink-0 text-ink-500">Zdjęcie na modelce:</span>
           <Select value={model?.id ?? ''} onChange={(e) => setModelId(e.target.value)} className="!py-1.5">
-            <option value="">bez modelki (tylko zdjęcie produktu)</option>
+            <option value="">bez modelki (1. szkic)</option>
             {usableModels.map((m) => (
               <option key={m.id} value={m.id}>
                 {m.name}
@@ -668,11 +668,13 @@ function RelistPanel({
 
   if (state === 'ready') {
     const readyModel = models.find((m) => m.id === item.draft?.modelId)
+    const n = item.draft?.photoIds.length ?? 0
     return (
       <div className="rounded-xl border border-emerald-200 p-3 dark:border-emerald-900">
         <p className="flex items-center gap-1.5 text-xs font-medium text-emerald-800 dark:text-emerald-300">
-          <Check size={14} className="shrink-0" /> Nowy zestaw na kolejne wystawienie gotowy: zdjęcia AI ze zdjęć
-          produktu{readyModel ? ` (na modelce ${readyModel.name})` : ''} i nowy tekst.
+          <Check size={14} className="shrink-0" /> Nowy zestaw gotowy: {n}{' '}
+          {pluralPl(n, 'nowe zdjęcie', 'nowe zdjęcia', 'nowych zdjęć')} AI
+          {readyModel ? `, w tym na modelce ${readyModel.name},` : ''} i nowy tytuł z opisem.
         </p>
       </div>
     )
@@ -689,9 +691,19 @@ function RelistPanel({
           <Repeat size={15} /> Kolejna sztuka: nowy zestaw
         </p>
         <p className="mt-1 text-xs text-ink-600">
-          Ta rzecz była już wystawiona. Żeby Vinted nie uznał ogłoszenia za duplikat, aplikacja sama zrobi nowe zdjęcia
-          ze zdjęć produktu i napisze nowy tytuł z opisem. Nie musisz robić zdjęć.
+          Ta rzecz była już wystawiona. Aplikacja sama zrobi nowe zdjęcia ze zdjęć produktu i napisze nowy tytuł z
+          opisem, żeby ogłoszenie nie wyglądało jak kopia poprzedniego. Nie musisz robić zdjęć.
         </p>
+        {setModel && (
+          <p className="mt-1 text-[11px] text-ink-500">
+            Modelka: {setModel.name}
+            {model?.id === setModel.id
+              ? ' (wybrana na górze)'
+              : models.length > 1
+                ? ' (dobrana sama, inna niż ostatnio)'
+                : ' (dobrana sama)'}
+          </p>
+        )}
       </div>
 
       <ol className="grid grid-cols-2 gap-1.5 text-xs">
