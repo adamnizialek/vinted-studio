@@ -217,6 +217,15 @@ describe('prepareDraft — relist set (all AI, from the product photos)', () => 
     expect(generateImage).toHaveBeenCalledTimes(1)
   })
 
+  it('records the scene of the cover that was actually made', async () => {
+    await seed(['orig'])
+    vi.mocked(generateImage).mockRejectedValueOnce(new Error('timeout'))
+    const saved = await relistRun()
+    // Bez modelki: plan street, mirror, home, closeup; street nie wyszedł, okładka to mirror.
+    expect(saved.sceneId).toBe('mirror')
+    expect((await db.designs.get('d'))?.listingSceneIds).toEqual(['studio', 'mirror'])
+  })
+
   it('a billing error mid-set keeps the paid photos in the draft, then reports the error', async () => {
     await seed(['orig'])
     vi.mocked(generateImage)

@@ -127,6 +127,8 @@ interface GeneratedSet {
   failed: number
   /** Czy powstało choć jedno zdjęcie na modelce. */
   onModel: boolean
+  /** Sceneria pierwszego zdjęcia, które powstało (okładka). */
+  coverSceneId?: string
   /** Przerwanie albo brak płatności po części zdjęć: zapisz je, potem rzuć ten błąd. */
   stopped?: unknown
 }
@@ -164,10 +166,11 @@ async function generatePhotos(item: DraftQueueItem, opts: DraftRunOptions, plan:
   const many = shots.length > 2
   const saved: ID[] = []
   let onModel = false
+  let coverSceneId: string | undefined
   let lastError: unknown
   let stopped: unknown
   // Nieudane = wszystko z planu, co nie powstało (też zdjęcia na modelce, które odpadły).
-  const result = () => ({ ids: saved, failed: plan.shots.length - saved.length, onModel, stopped })
+  const result = () => ({ ids: saved, failed: plan.shots.length - saved.length, onModel, coverSceneId, stopped })
 
   for (const [i, shot] of shots.entries()) {
     const n = many ? ` ${i + 1}/${shots.length}` : ''
@@ -203,6 +206,7 @@ async function generatePhotos(item: DraftQueueItem, opts: DraftRunOptions, plan:
         sourceImageIds: shot.onModel ? [...refIds, ...sourceIds] : sourceIds,
       })
       saved.push(rec.id)
+      coverSceneId ??= shot.sceneId
       if (shot.onModel) onModel = true
     } catch (e) {
       if (opts.signal?.aborted || isFatalGeminiError(e)) {
@@ -318,6 +322,7 @@ export async function prepareDraft(item: DraftQueueItem, opts: DraftRunOptions):
   let freshPhotos = false
   let partialWarning: string | undefined
   let usedModel = false
+  let coverSceneId: string | undefined
   let stopped: unknown
   if (relist || opts.photos) {
     const plan = relist ?? firstPlan(opts.modelId)
@@ -329,6 +334,7 @@ export async function prepareDraft(item: DraftQueueItem, opts: DraftRunOptions):
       if (fresh.failed) partialWarning = partialSetWarning(fresh.failed, plan.shots.length)
     }
     usedModel = fresh.onModel
+    coverSceneId = fresh.coverSceneId
     stopped = fresh.stopped
   }
   // Cena wpisana ręcznie zostaje; inaczej liczymy od nowa (sprzedaże mogły dojść).
@@ -351,7 +357,7 @@ export async function prepareDraft(item: DraftQueueItem, opts: DraftRunOptions):
     edited: newText || !prev ? undefined : prev.edited,
     // Zwykłe nowe zdjęcia (te same „Studio” co pierwszy szkic) to już nie zestaw na kolejne wystawienie.
     relistSetAt: relist ? undefined : freshPhotos ? undefined : prev?.relistSetAt,
-    sceneId: relist ? relist.shots[0].sceneId : freshPhotos ? undefined : prev?.sceneId,
+    sceneId: relist ? coverSceneId : freshPhotos ? undefined : prev?.sceneId,
     modelId: relist ? (usedModel ? relist.modelId : undefined) : freshPhotos ? undefined : prev?.modelId,
     createdAt: prev?.createdAt ?? now,
     updatedAt: now,
@@ -403,7 +409,7 @@ export async function prepareDraft(item: DraftQueueItem, opts: DraftRunOptions):
     return saved
   })
   if (!saved) throw new Error('Szkic został usunięty w trakcie generowania.')
-  if (relist) await recordRelist(item, relist, usedModel)
+  if (relist && coverSceneId) await recordRelist(item, relist, usedModel, coverSceneId)
   if (stopped) throw stopped
   return saved
 }
@@ -443,12 +449,12 @@ export async function relistPlan(item: DraftQueueItem, chosenModelId?: ID): Prom
 }
 
 /** Dopisuje scenerie i modelkę zestawu do historii modelu/produktu (rotacja przy następnym wystawieniu). */
-async function recordRelist(item: DraftTarget, plan: RelistPlan, usedModel: boolean): Promise<void> {
+async function recordRelist(item: DraftTarget, plan: RelistPlan, usedModel: boolean, coverSceneId: string): Promise<void> {
   const table = item.kind === 'design' ? db.designs : db.products
   await db.transaction('rw', table, db.outbox, async () => {
     const owner = await ownerOf(item)
     if (!owner) return
-    const listingSceneIds = withRelistScene(owner.listingSceneIds, plan.shots[0].sceneId)
+    const listingSceneIds = withRelistScene(owner.listingSceneIds, coverSceneId)
     const listingModelIds =
       plan.modelId && usedModel
       ? [...(owner.listingModelIds ?? []), plan.modelId].slice(-20)
