@@ -34,6 +34,18 @@ function safeFileName(name: string): string {
   return name.replace(/[\\/:*?"<>|]+/g, '-').trim() || 'konto'
 }
 
+async function removeSale(id: string) {
+  if (!window.confirm('Usunąć ten wpis sprzedaży?')) return
+  const restocked = await deleteSaleAndRestock(id)
+  toast.success(restocked ? 'Usunięto wpis — przedmiot wrócił do magazynu 📦' : 'Usunięto wpis.')
+}
+
+async function removeExpense(id: string) {
+  if (!window.confirm('Usunąć ten koszt?')) return
+  await deleteEntity('expenses', id)
+  toast.success('Usunięto koszt.')
+}
+
 export function Sales() {
   const settings = useSettings((s) => s.settings)
   const sales = useLiveQuery(() => db.sales.orderBy('soldAt').reverse().toArray(), [])
@@ -129,12 +141,6 @@ export function Sales() {
     setOpen(true)
   }
 
-  const remove = async (id: string) => {
-    if (!window.confirm('Usunąć ten wpis sprzedaży?')) return
-    const restocked = await deleteSaleAndRestock(id)
-    toast.success(restocked ? 'Usunięto wpis — przedmiot wrócił do magazynu 📦' : 'Usunięto wpis.')
-  }
-
   const startNewExpense = () => {
     setEditingExp({
       id: uid(),
@@ -150,12 +156,6 @@ export function Sales() {
     })
     setExpIsNew(true)
     setExpOpen(true)
-  }
-
-  const removeExpense = async (id: string) => {
-    if (!window.confirm('Usunąć ten koszt?')) return
-    await deleteEntity('expenses', id)
-    toast.success('Usunięto koszt.')
   }
 
   const exportCsv = () => {
@@ -337,66 +337,16 @@ export function Sales() {
           }
         />
       ) : (
-        <div className="card overflow-hidden">
-          <CollapseHeader
-            label="Sprzedaże"
-            count={filtered.length}
-            collapsed={salesCollapsed}
-            onToggle={() => setSalesCollapsed((v) => !v)}
-            controls="sales-table-panel"
-          />
-          <div
-            id="sales-table-panel"
-            hidden={salesCollapsed}
-            className="overflow-x-auto border-t border-ink-100"
-          >
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="border-b border-ink-100 text-left text-xs uppercase tracking-wide text-ink-400">
-                  <th className="px-4 py-3 font-semibold">Data</th>
-                  <th className="px-4 py-3 font-semibold">Produkt</th>
-                  <th className="px-4 py-3 font-semibold">Konto</th>
-                  <th className="px-4 py-3 text-right font-semibold">Cena</th>
-                  <th className="px-4 py-3 text-right font-semibold">Zysk</th>
-                  <th className="px-4 py-3 font-semibold">Status</th>
-                  <th className="px-4 py-3"></th>
-                </tr>
-              </thead>
-              <tbody>
-                {filtered.map((s) => {
-                  const p = profitOf(s)
-                  return (
-                    <tr key={s.id} className="border-b border-ink-50 last:border-0 hover:bg-ink-50/50">
-                      <td className="whitespace-nowrap px-4 py-3 text-ink-500">{dateShort(s.soldAt)}</td>
-                      <td className="px-4 py-3">
-                        <p className="font-medium text-ink-900">{s.productName}</p>
-                        {s.brand && <p className="text-xs text-ink-400">{s.brand}</p>}
-                      </td>
-                      <td className="px-4 py-3 text-ink-500">{accName(s.accountId)}</td>
-                      <td className="px-4 py-3 text-right font-medium tabular-nums">{money(s.salePrice, s.currency)}</td>
-                      <td className={clsx('px-4 py-3 text-right font-semibold tabular-nums', p.profit >= 0 ? 'text-emerald-600' : 'text-red-500')}>
-                        {money(p.profit, s.currency)}
-                      </td>
-                      <td className="px-4 py-3">
-                        <span className="chip">{SALE_STATUS_LABELS[s.status]}</span>
-                      </td>
-                      <td className="px-4 py-3">
-                        <div className="flex justify-end gap-1">
-                          <button onClick={() => { setEditing(s); setOpen(true) }} className="rounded-lg p-1.5 text-ink-400 hover:bg-ink-100 hover:text-ink-700">
-                            <Pencil size={14} />
-                          </button>
-                          <button onClick={() => remove(s.id)} className="rounded-lg p-1.5 text-ink-400 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/40 dark:hover:text-red-400">
-                            <Trash2 size={14} />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  )
-                })}
-              </tbody>
-            </table>
-          </div>
-        </div>
+        <SalesTable
+          sales={filtered}
+          accName={accName}
+          collapsed={salesCollapsed}
+          onToggle={() => setSalesCollapsed((v) => !v)}
+          onEdit={(s) => {
+            setEditing(s)
+            setOpen(true)
+          }}
+        />
       )}
 
       <div className="mt-8">
@@ -413,50 +363,157 @@ export function Sales() {
             Brak kosztów w tym widoku. Zaimportuj arkusz lub dodaj ręcznie.
           </p>
         ) : (
-          <div className="card overflow-hidden">
-            <CollapseHeader
-              label="Koszty"
-              count={filteredExpenses.length}
-              collapsed={expensesCollapsed}
-              onToggle={() => setExpensesCollapsed((v) => !v)}
-              controls="expenses-table-panel"
-            />
-            <div id="expenses-table-panel" hidden={expensesCollapsed} className="overflow-x-auto border-t border-ink-100">
-              <table className="w-full text-sm">
-                <tbody>
-                  {filteredExpenses.map((e) => (
-                    <tr key={e.id} className="border-b border-ink-50 last:border-0 hover:bg-ink-50/50">
-                      <td className="whitespace-nowrap px-4 py-2.5 text-ink-500">{dateShort(e.incurredAt)}</td>
-                      <td className="px-4 py-2.5">
-                        <span className="font-medium text-ink-900">{e.description}</span>
-                        <span className="ml-2 chip">{EXPENSE_KIND_LABELS[e.kind]}</span>
-                      </td>
-                      <td className="px-4 py-2.5 text-ink-500">{accName(e.accountId)}</td>
-                      <td className="px-4 py-2.5 text-right font-semibold tabular-nums text-amber-700 dark:text-amber-400">
-                        −{money(e.amount, e.currency)}
-                      </td>
-                      <td className="px-4 py-2.5">
-                        <div className="flex justify-end gap-1">
-                          <button onClick={() => { setEditingExp(e); setExpIsNew(false); setExpOpen(true) }} className="rounded-lg p-1.5 text-ink-400 hover:bg-ink-100 hover:text-ink-700">
-                            <Pencil size={14} />
-                          </button>
-                          <button onClick={() => removeExpense(e.id)} className="rounded-lg p-1.5 text-ink-400 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/40 dark:hover:text-red-400">
-                            <Trash2 size={14} />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
+          <ExpensesTable
+            expenses={filteredExpenses}
+            accName={accName}
+            collapsed={expensesCollapsed}
+            onToggle={() => setExpensesCollapsed((v) => !v)}
+            onEdit={(e) => {
+              setEditingExp(e)
+              setExpIsNew(false)
+              setExpOpen(true)
+            }}
+          />
         )}
       </div>
 
       <SaleModal open={open} onClose={() => setOpen(false)} sale={editing} accounts={accounts ?? []} />
       <ExpenseModal open={expOpen} onClose={() => setExpOpen(false)} expense={editingExp} accounts={accounts ?? []} allowScreenshot={expIsNew} />
       <ImportSalesModal open={importOpen} onClose={() => setImportOpen(false)} />
+    </div>
+  )
+}
+
+/** Zwijana tabela sprzedaży z widoku (edycja otwiera SaleModal w stronie). */
+function SalesTable({
+  sales,
+  accName,
+  collapsed,
+  onToggle,
+  onEdit,
+}: {
+  sales: Sale[]
+  accName: (id?: string) => string
+  collapsed: boolean
+  onToggle: () => void
+  onEdit: (s: Sale) => void
+}) {
+  return (
+    <div className="card overflow-hidden">
+      <CollapseHeader
+        label="Sprzedaże"
+        count={sales.length}
+        collapsed={collapsed}
+        onToggle={onToggle}
+        controls="sales-table-panel"
+      />
+      <div
+        id="sales-table-panel"
+        hidden={collapsed}
+        className="overflow-x-auto border-t border-ink-100"
+      >
+        <table className="w-full text-sm">
+          <thead>
+            <tr className="border-b border-ink-100 text-left text-xs uppercase tracking-wide text-ink-400">
+              <th className="px-4 py-3 font-semibold">Data</th>
+              <th className="px-4 py-3 font-semibold">Produkt</th>
+              <th className="px-4 py-3 font-semibold">Konto</th>
+              <th className="px-4 py-3 text-right font-semibold">Cena</th>
+              <th className="px-4 py-3 text-right font-semibold">Zysk</th>
+              <th className="px-4 py-3 font-semibold">Status</th>
+              <th className="px-4 py-3"></th>
+            </tr>
+          </thead>
+          <tbody>
+            {sales.map((s) => {
+              const p = profitOf(s)
+              return (
+                <tr key={s.id} className="border-b border-ink-50 last:border-0 hover:bg-ink-50/50">
+                  <td className="whitespace-nowrap px-4 py-3 text-ink-500">{dateShort(s.soldAt)}</td>
+                  <td className="px-4 py-3">
+                    <p className="font-medium text-ink-900">{s.productName}</p>
+                    {s.brand && <p className="text-xs text-ink-400">{s.brand}</p>}
+                  </td>
+                  <td className="px-4 py-3 text-ink-500">{accName(s.accountId)}</td>
+                  <td className="px-4 py-3 text-right font-medium tabular-nums">{money(s.salePrice, s.currency)}</td>
+                  <td className={clsx('px-4 py-3 text-right font-semibold tabular-nums', p.profit >= 0 ? 'text-emerald-600' : 'text-red-500')}>
+                    {money(p.profit, s.currency)}
+                  </td>
+                  <td className="px-4 py-3">
+                    <span className="chip">{SALE_STATUS_LABELS[s.status]}</span>
+                  </td>
+                  <td className="px-4 py-3">
+                    <div className="flex justify-end gap-1">
+                      <button onClick={() => onEdit(s)} className="rounded-lg p-1.5 text-ink-400 hover:bg-ink-100 hover:text-ink-700">
+                        <Pencil size={14} />
+                      </button>
+                      <button onClick={() => removeSale(s.id)} className="rounded-lg p-1.5 text-ink-400 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/40 dark:hover:text-red-400">
+                        <Trash2 size={14} />
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              )
+            })}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  )
+}
+
+/** Zwijana tabela kosztów promocji z widoku (edycja otwiera ExpenseModal w stronie). */
+function ExpensesTable({
+  expenses,
+  accName,
+  collapsed,
+  onToggle,
+  onEdit,
+}: {
+  expenses: Expense[]
+  accName: (id?: string) => string
+  collapsed: boolean
+  onToggle: () => void
+  onEdit: (e: Expense) => void
+}) {
+  return (
+    <div className="card overflow-hidden">
+      <CollapseHeader
+        label="Koszty"
+        count={expenses.length}
+        collapsed={collapsed}
+        onToggle={onToggle}
+        controls="expenses-table-panel"
+      />
+      <div id="expenses-table-panel" hidden={collapsed} className="overflow-x-auto border-t border-ink-100">
+        <table className="w-full text-sm">
+          <tbody>
+            {expenses.map((e) => (
+              <tr key={e.id} className="border-b border-ink-50 last:border-0 hover:bg-ink-50/50">
+                <td className="whitespace-nowrap px-4 py-2.5 text-ink-500">{dateShort(e.incurredAt)}</td>
+                <td className="px-4 py-2.5">
+                  <span className="font-medium text-ink-900">{e.description}</span>
+                  <span className="ml-2 chip">{EXPENSE_KIND_LABELS[e.kind]}</span>
+                </td>
+                <td className="px-4 py-2.5 text-ink-500">{accName(e.accountId)}</td>
+                <td className="px-4 py-2.5 text-right font-semibold tabular-nums text-amber-700 dark:text-amber-400">
+                  −{money(e.amount, e.currency)}
+                </td>
+                <td className="px-4 py-2.5">
+                  <div className="flex justify-end gap-1">
+                    <button onClick={() => onEdit(e)} className="rounded-lg p-1.5 text-ink-400 hover:bg-ink-100 hover:text-ink-700">
+                      <Pencil size={14} />
+                    </button>
+                    <button onClick={() => removeExpense(e.id)} className="rounded-lg p-1.5 text-ink-400 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/40 dark:hover:text-red-400">
+                      <Trash2 size={14} />
+                    </button>
+                  </div>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </div>
   )
 }
