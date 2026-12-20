@@ -1,14 +1,16 @@
-// Kolejne wystawienie tej samej rzeczy: rotacja scenerii, stan zestawu, okładka z telefonu, prompt.
+// Kolejne wystawienie tej samej rzeczy: rotacja scenerii i modelek, stan zestawu, prompt.
 import { describe, it, expect } from 'vitest'
 import type { Design, ListingDraft, Product } from '@/db/types'
+import { buildDraftPrompt, draftQueue, lastListedAt, relistState } from './listingDraft'
 import {
-  buildDraftPrompt,
-  draftQueue,
-  lastListedAt,
-  relistCoverId,
-  relistState,
-} from './listingDraft'
-import { buildPhotoPrompt, nextRelistScene, SCENE_PRESETS, withRelistScene } from './prompts'
+  buildPhotoPrompt,
+  nextRelistScene,
+  RELIST_SET_SIZE,
+  relistModelId,
+  relistShots,
+  SCENE_PRESETS,
+  withRelistScene,
+} from './prompts'
 
 const product = (over: Partial<Product> = {}): Product => ({
   id: over.id ?? 'p',
@@ -70,6 +72,46 @@ describe('nextRelistScene', () => {
   })
 })
 
+describe('relistShots', () => {
+  it('gives 4 shots in 4 different scenes, 2 on the model, never a close-up on the model', () => {
+    let used: string[] | undefined
+    const covers: string[] = []
+    for (let i = 0; i < 6; i++) {
+      const shots = relistShots(used, true)
+      expect(shots).toHaveLength(RELIST_SET_SIZE)
+      expect(new Set(shots.map((s) => s.sceneId)).size).toBe(RELIST_SET_SIZE)
+      expect(shots.filter((s) => s.onModel)).toHaveLength(2)
+      expect(shots.some((s) => s.onModel && s.sceneId === 'closeup')).toBe(false)
+      // Okładka jest w innej scenerii niż poprzednia okładka; ostatnie zdjęcie to detal.
+      const prevCover = used ? used[used.length - 1] : 'studio'
+      expect(shots[0].sceneId).not.toBe(prevCover)
+      expect(shots[3]).toEqual({ sceneId: 'closeup', onModel: false })
+      covers.push(shots[0].sceneId)
+      used = withRelistScene(used, shots[0].sceneId)
+    }
+    // Okładki krążą po wszystkich 4 scenach całej sylwetki, nie po dwóch na zmianę.
+    expect(covers.slice(0, 4)).toEqual(['street', 'mirror', 'home', 'studio'])
+  })
+
+  it('without a model gives 4 product shots', () => {
+    const shots = relistShots(undefined, false)
+    expect(shots.map((s) => s.sceneId)).toEqual(['street', 'mirror', 'home', 'closeup'])
+    expect(shots.every((s) => !s.onModel)).toBe(true)
+  })
+})
+
+describe('relistModelId', () => {
+  const models = [{ id: 'a' }, { id: 'b' }]
+  it('takes the picked model, else the one least recently used on this item', () => {
+    expect(relistModelId(models, ['a'], 'a')).toBe('a')
+    expect(relistModelId(models, undefined)).toBe('a')
+    expect(relistModelId(models, ['a'])).toBe('b')
+    expect(relistModelId(models, ['a', 'b'])).toBe('a')
+    expect(relistModelId(models, ['a'], 'gone')).toBe('b')
+    expect(relistModelId([], ['a'])).toBeUndefined()
+  })
+})
+
 describe('relistState', () => {
   it('is none for something never listed', () => {
     const [it0] = draftQueue([product({ id: 'u1', designId: 'd' })], [design({ listingDraft: draft() })])
@@ -108,28 +150,6 @@ describe('relistState', () => {
   it('treats a single product taken back to stock as listed before', () => {
     const [it0] = draftQueue([product({ id: 's', listedAt: 400 })], [])
     expect(relistState(it0)).toBe('needed')
-  })
-})
-
-describe('relistCoverId', () => {
-  const full = { width: 3024, height: 4032 }
-  it('picks the newest full-resolution original added after the last listing', () => {
-    const originals = [
-      { id: 'old', createdAt: 100, ...full },
-      { id: 'phone1', createdAt: 600, ...full },
-      { id: 'phone2', createdAt: 700, ...full },
-    ]
-    expect(relistCoverId(originals, 500)).toBe('phone2')
-    expect(relistCoverId(originals, 800)).toBeUndefined()
-  })
-
-  it('skips photos downscaled by the stock editor (below 2K would be rejected by Vinted)', () => {
-    const originals = [
-      { id: 'phone', createdAt: 600, ...full },
-      { id: 'editor', createdAt: 700, width: 1200, height: 1600 },
-    ]
-    expect(relistCoverId(originals, 500)).toBe('phone')
-    expect(relistCoverId([originals[1]], 500)).toBeUndefined()
   })
 })
 

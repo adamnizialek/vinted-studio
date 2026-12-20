@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { db, putEntity } from '@/db/db'
-import type { AppSettings, Design, GeneratedImageMeta, ImageRecord, Product } from '@/db/types'
+import type { AiModel, AppSettings, Design, GeneratedImageMeta, ImageRecord, Product } from '@/db/types'
 
 // Obrazy (canvas/DOM) i Gemini (płatne API) są poza zakresem: atrapy zapisują minimalny
 // rekord obrazu i zwracają stały tekst, więc test sprawdza tylko składanie zestawu.
@@ -8,7 +8,6 @@ let genSeq = 0
 vi.mock('@/lib/images', () => ({
   blobToBase64: vi.fn(async () => 'AAAA'),
   getImageBlob: vi.fn(async () => new Blob(['x'], { type: 'image/jpeg' })),
-  addImageFromFile: vi.fn(),
   addGeneratedImage: vi.fn(async (_b64: string, mime: string, meta: GeneratedImageMeta): Promise<ImageRecord> => {
     const rec: ImageRecord = {
       id: `gen-${++genSeq}`,
@@ -26,16 +25,19 @@ vi.mock('@/lib/images', () => ({
   }),
 }))
 vi.mock('@/lib/gemini', () => ({
-  GeminiError: class extends Error {},
+  GeminiError: class extends Error {
+    constructor(m: string, public status?: number, public retryable = false, public code?: string) {
+      super(m)
+    }
+  },
   generateImage: vi.fn(async () => ({ images: [{ base64: 'AAAA', mime: 'image/jpeg' }] })),
   extractFromImages: vi.fn(async () =>
     JSON.stringify({ title: 'czarne kowbojki z plisą damskie', description: 'Nowy opis.', warnings: [] }),
   ),
 }))
 
-import { extractFromImages, generateImage } from '@/lib/gemini'
-import { addImageFromFile } from '@/lib/images'
-import { addPhonePhoto, prepareDraft } from '@/lib/draftGenerator'
+import { extractFromImages, GeminiError, generateImage } from '@/lib/gemini'
+import { prepareDraft } from '@/lib/draftGenerator'
 import { draftQueue, relistState } from '@/lib/listingDraft'
 
 const settings = { geminiApiKey: 'k', imageModel: 'img-model', textModel: 'txt-model' } as AppSettings
@@ -70,7 +72,7 @@ const unit = (over: Partial<Product>): Product => ({
 })
 
 async function seed(photoIds: string[]) {
-  await db.images.bulkPut([img('orig', 100), img('phone', 900), img('g-old', 60)])
+  await db.images.bulkPut([img('orig', 100), img('g-old', 60)])
   const design: Design = {
     id: 'd',
     name: 'Kowbojki',
@@ -103,76 +105,133 @@ beforeEach(async () => {
   genSeq = 0
 })
 
-describe('prepareDraft — relist set', () => {
-  it('builds phone cover + AI in the next scene + rewritten text, and remembers the scene', async () => {
-    await seed(['orig', 'phone'])
+const model = (id: string): AiModel => ({
+  id,
+  name: id === 'm1' ? 'Ola' : 'Kasia',
+  referenceImageIds: [`ref-${id}`],
+  createdAt: id === 'm1' ? 1 : 2,
+  updatedAt: 1,
+})
+
+async function addModels(...ids: string[]) {
+  for (const id of ids) {
+    await db.images.put({ ...img(`ref-${id}`, 10), kind: 'reference', designId: undefined, modelId: id })
+    await db.models.put(model(id))
+  }
+}
+
+const relistRun = async (over: Partial<Parameters<typeof prepareDraft>[1]> = {}) =>
+  prepareDraft(await queueItem(), { settings, text: false, photos: false, relist: true, sales: [], ...over })
+
+const prompts = () => vi.mocked(generateImage).mock.calls.map((c) => c[0])
+
+describe('prepareDraft — relist set (all AI, from the product photos)', () => {
+  it('makes 4 new photos from the AliExpress photos alone: 2 on an AI model, 2 of the product, each in a new scene', async () => {
+    await seed(['orig'])
+    await addModels('m1')
     const item = await queueItem()
     expect(relistState(item)).toBe('needed')
 
-    const saved = await prepareDraft(item, { settings, text: false, photos: false, relist: true, sales: [] })
+    const saved = await relistRun()
 
-    // Bez modelki: jedno zdjęcie AI, produkt w scenerii „Uliczny” (pierwszy szkic był w Studio),
-    // generowane z oryginału, nie ze zdjęcia z telefonu.
-    expect(generateImage).toHaveBeenCalledTimes(1)
-    const [prompt, inputs] = vi.mocked(generateImage).mock.calls[0]
-    expect(prompt).toContain('wooden bench on a city street')
-    expect(inputs).toHaveLength(1)
-    expect(saved.photoIds).toEqual(['phone', 'gen-1'])
+    // Pierwszy szkic był w „Studio”: zestaw bierze 4 inne scenerie; detal tylko dla produktu.
+    expect(generateImage).toHaveBeenCalledTimes(4)
+    const p = prompts()
+    expect(p[0]).toContain('virtual try-on')
+    expect(p[0]).toContain('city street')
+    expect(p[1]).toContain('virtual try-on')
+    expect(p[1]).toContain('mirror selfie')
+    expect(p[2]).toContain('cozy bright home interior')
+    expect(p[3]).toContain('Close-up detail shot')
+    // Na modelce: zdjęcie modelki + oryginał produktu; produkt: sam oryginał. Nic od właściciela.
+    expect(vi.mocked(generateImage).mock.calls[0][1]).toHaveLength(2)
+    expect(vi.mocked(generateImage).mock.calls[2][1]).toHaveLength(1)
+    expect(saved.photoIds).toEqual(['gen-1', 'gen-2', 'gen-3', 'gen-4'])
+    expect(saved.photoIds).not.toContain('orig')
     expect(saved.sceneId).toBe('street')
+    expect(saved.modelId).toBe('m1')
     expect(saved.relistSetAt).toBeGreaterThan(500)
 
     // Nowy tekst pisany względem poprzedniego ogłoszenia.
     const textPrompt = vi.mocked(extractFromImages).mock.calls[0][0]
     expect(textPrompt).toContain('Tytuł: kowbojki damskie czarne plisowane')
     expect(saved.title).toBe('czarne kowbojki z plisą damskie')
-    expect(saved.source).toBe('gemini')
 
-    expect((await db.designs.get('d'))?.listingSceneIds).toEqual(['studio', 'street'])
+    const d = await db.designs.get('d')
+    // Historia okładek: następna okładka będzie w innej scenerii.
+    expect(d?.listingSceneIds).toEqual(['studio', 'street'])
+    expect(d?.listingModelIds).toEqual(['m1'])
     expect(relistState(await queueItem())).toBe('ready')
   })
 
-  it('rotates to a different scene on the next relist', async () => {
-    await seed(['orig', 'phone'])
-    await db.designs.update('d', { listingSceneIds: ['studio', 'street'] })
-    const saved = await prepareDraft(await queueItem(), { settings, text: false, photos: false, relist: true, sales: [] })
-    expect(saved.sceneId).toBe('mirror')
-    expect((await db.designs.get('d'))?.listingSceneIds).toEqual(['studio', 'street', 'mirror'])
+  it('rotates scenes and the AI model on the next relist', async () => {
+    await seed(['orig'])
+    await addModels('m1', 'm2')
+    await db.designs.update('d', {
+      listingSceneIds: ['studio', 'street', 'mirror', 'home', 'closeup'],
+      listingModelIds: ['m1'],
+    })
+    const saved = await relistRun()
+    expect(saved.modelId).toBe('m2')
+    expect(saved.sceneId).toBe('studio')
+    expect(prompts()[1]).toContain('city street')
+    expect((await db.designs.get('d'))?.listingModelIds).toEqual(['m1', 'm2'])
   })
 
-  it('asks for the phone photo before spending anything', async () => {
+  it('uses the model picked on the screen when there is one', async () => {
     await seed(['orig'])
-    await expect(
-      prepareDraft(await queueItem(), { settings, text: false, photos: false, relist: true, sales: [] }),
-    ).rejects.toThrow('zdjęcie z telefonu')
+    await addModels('m1', 'm2')
+    const saved = await relistRun({ modelId: 'm2' })
+    expect(saved.modelId).toBe('m2')
+  })
+
+  it('without AI models makes 4 product photos in 4 scenes', async () => {
+    await seed(['orig'])
+    const saved = await relistRun()
+    expect(generateImage).toHaveBeenCalledTimes(4)
+    expect(prompts().some((x) => x.includes('virtual try-on'))).toBe(false)
+    expect(saved.photoIds).toHaveLength(4)
+    expect(saved.modelId).toBeUndefined()
+  })
+
+  it('needs the product photos and spends nothing without them', async () => {
+    await seed([])
+    await expect(relistRun()).rejects.toThrow('Brak zdjęć produktu')
     expect(generateImage).not.toHaveBeenCalled()
     expect(extractFromImages).not.toHaveBeenCalled()
   })
 
-  it('keeps a full-size phone photo as an original and refuses one below 2K', async () => {
+  it('keeps the paid photos when one shot fails, and says so', async () => {
     await seed(['orig'])
-    vi.mocked(addImageFromFile).mockImplementation(async (_f, _k, links) => {
-      const rec = { ...img('phone-new', Date.now()), designId: links?.designId }
-      await putEntity('images', rec)
-      return rec
-    })
-    await addPhonePhoto({ kind: 'design', key: 'd' }, new Blob(['x']))
-    expect((await db.designs.get('d'))?.photoIds).toEqual(['orig', 'phone-new'])
-    expect(vi.mocked(addImageFromFile).mock.calls[0][3]).toEqual({ preserveResolution: true })
-
-    vi.mocked(addImageFromFile).mockImplementation(async () => {
-      const rec = { ...img('small', Date.now()), width: 1200, height: 1600 }
-      await putEntity('images', rec)
-      return rec
-    })
-    await expect(addPhonePhoto({ kind: 'design', key: 'd' }, new Blob(['x']))).rejects.toThrow('2048')
-    expect((await db.designs.get('d'))?.photoIds).toEqual(['orig', 'phone-new'])
-    expect(await db.images.get('small')).toBeUndefined()
+    vi.mocked(generateImage).mockRejectedValueOnce(new Error('timeout'))
+    const saved = await relistRun()
+    expect(saved.photoIds).toHaveLength(3)
+    expect(saved.warnings?.some((w) => w.startsWith('Nie wyszło 1 z 4'))).toBe(true)
+    expect(relistState(await queueItem())).toBe('ready')
   })
 
-  it('plain new photos drop the relist mark (they are Studio shots without the phone cover)', async () => {
-    await seed(['orig', 'phone'])
-    await prepareDraft(await queueItem(), { settings, text: false, photos: false, relist: true, sales: [] })
-    const saved = await prepareDraft(await queueItem(), { settings, text: false, photos: true, sales: [] })
+  it('stops the set at once on a billing error', async () => {
+    await seed(['orig'])
+    vi.mocked(generateImage).mockRejectedValueOnce(new GeminiError('billing', 429, false, 'billing'))
+    await expect(relistRun()).rejects.toThrow('billing')
+    expect(generateImage).toHaveBeenCalledTimes(1)
+  })
+
+  it('a fresh set of photos for a ready set keeps its new text', async () => {
+    await seed(['orig'])
+    await relistRun()
+    vi.mocked(generateImage).mockClear()
+    const again = await relistRun()
+    expect(generateImage).toHaveBeenCalledTimes(4)
+    expect(extractFromImages).toHaveBeenCalledTimes(1)
+    expect(again.title).toBe('czarne kowbojki z plisą damskie')
+    expect(again.warnings ?? []).not.toContainEqual(expect.stringMatching(/^Nie wyszło/))
+  })
+
+  it('plain new photos drop the relist mark (they are the same Studio shots as the first draft)', async () => {
+    await seed(['orig'])
+    await relistRun()
+    const saved = await relistRun({ relist: false, photos: true })
     expect(saved.relistSetAt).toBeUndefined()
     expect(relistState(await queueItem())).toBe('needed')
   })
