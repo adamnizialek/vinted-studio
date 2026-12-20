@@ -3,27 +3,34 @@ import { uid } from '@/lib/id'
 
 export type ToastType = 'success' | 'error' | 'info'
 
+/** Przycisk na komunikacie (np. „Cofnij”); po kliknieciu komunikat znika. */
+export interface ToastAction {
+  label: string
+  run: () => void
+}
+
 export interface Toast {
   id: string
   type: ToastType
   message: string
+  action?: ToastAction
 }
 
 interface ToastState {
   toasts: Toast[]
-  push: (type: ToastType, message: string) => void
+  push: (type: ToastType, message: string, opts?: { action?: ToastAction; durationMs?: number }) => void
   dismiss: (id: string) => void
 }
 
 export const useToasts = create<ToastState>((set) => ({
   toasts: [],
-  push: (type, message) => {
+  push: (type, message, opts) => {
     const id = uid()
-    set((s) => ({ toasts: [...s.toasts, { id, type, message }] }))
+    set((s) => ({ toasts: [...s.toasts, { id, type, message, action: opts?.action }] }))
     // auto-dismiss
     setTimeout(() => {
       set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }))
-    }, type === 'error' ? 6000 : 3500)
+    }, opts?.durationMs ?? (type === 'error' ? 6000 : 3500))
   },
   dismiss: (id) => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),
 }))

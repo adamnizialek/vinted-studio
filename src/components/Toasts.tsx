@@ -24,7 +24,18 @@ export function Toasts() {
           >
             <Icon size={18} className="mt-0.5 shrink-0" />
             <span className="flex-1 whitespace-pre-wrap leading-snug">{t.message}</span>
-            <button onClick={() => dismiss(t.id)} className="shrink-0 opacity-70 hover:opacity-100">
+            {t.action && (
+              <button
+                onClick={() => {
+                  dismiss(t.id)
+                  t.action!.run()
+                }}
+                className="-my-1 shrink-0 rounded-lg bg-white/20 px-3 py-1 font-semibold hover:bg-white/30"
+              >
+                {t.action.label}
+              </button>
+            )}
+            <button onClick={() => dismiss(t.id)} aria-label="Zamknij" className="shrink-0 opacity-70 hover:opacity-100">
               <X size={16} />
             </button>
           </div>

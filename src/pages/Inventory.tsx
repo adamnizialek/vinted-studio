@@ -52,6 +52,8 @@ export function Inventory() {
       }
     }
     const out: DisplayItem[] = singles.map((product) => ({ kind: 'single', product }))
+    // Model bez rozmiarów (usunięto ostatni) nadal jest w Magazynie — ze zdjęciami i opisami.
+    for (const d of designsById.values()) if (!groups.has(d.id)) groups.set(d.id, [])
     for (const [designId, members] of groups) {
       const design = designsById.get(designId)!
       out.push({
@@ -135,7 +137,9 @@ export function Inventory() {
       // what's actually in the magazine. Hide the whole model if nothing remains.
       const { design, members } = it
       const shown = members.filter((m) => passesInventoryFilter(m, f, design.listings))
-      if (shown.length === 0) continue
+      // Pusty model (bez rozmiarów) widać w domyślnym widoku — inaczej nie byłoby do niego drogi.
+      const emptyShown = members.length === 0 && status === 'all' && accountId === 'all'
+      if (shown.length === 0 && !emptyShown) continue
       if (needle) {
         const designText = [design.name, design.brand, design.category, ...design.tags]
           .filter(Boolean)
@@ -528,6 +532,7 @@ function DesignCard({ design, members, allMembers, cover, onOpen, selecting, sel
           </div>
           <p className="mt-2 truncate text-xs text-ink-400">
             {/* Cały model (nie tylko przefiltrowane sztuki): ile zostało i ile sprzedano. */}
+            {allMembers.length === 0 && 'brak rozmiarów'}
             {sizeStockParts(allMembers).map((part, i) => (
               <Fragment key={i}>
                 {i > 0 && ' · '}
