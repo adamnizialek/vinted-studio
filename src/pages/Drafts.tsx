@@ -8,12 +8,10 @@ import { useLiveQuery } from 'dexie-react-hooks'
 import clsx from 'clsx'
 import {
   AlertTriangle,
-  Camera,
   Check,
   ClipboardList,
   Copy,
   Download,
-  FlaskConical,
   ImagePlus,
   Megaphone,
   RefreshCw,
@@ -28,7 +26,6 @@ import { useSettings } from '@/state/settings'
 import { toast } from '@/state/toast'
 import { useLocalStorageState } from '@/lib/hooks'
 import { estimateImageCostUsd, DEFAULT_IMAGE_RESOLUTION, USD_PLN } from '@/lib/constants'
-import { GeminiError } from '@/lib/gemini'
 import { getImageBlob } from '@/lib/images'
 import { copyText, shareOrDownload } from '@/lib/share'
 import { pluralPl } from '@/lib/format'
@@ -38,11 +35,8 @@ import {
   AI_PHOTOS_REMINDER,
   DRAFT_CONDITION_LABEL,
   draftQueue,
-  lastListedAt,
   pasteBlock,
   PRICE_BASIS_LABELS,
-  RELIST_TEST_COST_LABEL,
-  relistCoverId,
   relistState,
   sizeOf,
   titleForSize,
@@ -51,14 +45,16 @@ import {
   type RelistState,
 } from '@/lib/listingDraft'
 import {
-  addPhonePhoto,
+  isFatalGeminiError,
   needsPhotos,
   patchDraft,
   photosPerItem,
   prepareDraft,
+  relistPhotoCount,
   saveDraft,
+  usableModels as usableOf,
 } from '@/lib/draftGenerator'
-import { FIRST_DRAFT_SCENE, nextRelistScene, sceneById } from '@/lib/prompts'
+import { RELIST_SET_SIZE, relistModelId, relistShots, sceneById } from '@/lib/prompts'
 import { Button, EmptyState, Modal, NumberInput, SectionTitle, Select, TextArea, TextInput } from '@/components/ui'
 import { Thumb } from '@/components/ImageView'
 import { AccountDot } from '@/components/ListingPicker'
@@ -94,7 +90,11 @@ function useDraftPhotos(ids: string[]): { ids: string[]; hasAi: boolean } {
   return { ids: live.map((r) => r.id), hasAi: live.some((r) => r.kind === 'generated' || r.kind === 'model') }
 }
 
-type PrepareMode = { text?: boolean; photos?: 'missing' | 'always'; relist?: boolean }
+/** `relist: 'auto'` — nowy zestaw tam, gdzie rzecz była już wystawiona i zestawu jeszcze nie ma. */
+type PrepareMode = { text?: boolean; photos?: 'missing' | 'always'; relist?: boolean | 'auto' }
+
+/** Czeka na przygotowanie: nie ma szkicu albo była wystawiona i potrzebuje nowego zestawu. */
+const isPending = (it: DraftQueueItem) => !it.draft || relistState(it) === 'needed'
 
 interface RunState {
   label: string
@@ -121,10 +121,16 @@ export function Drafts() {
     () => draftQueue(products ?? [], designs ?? [], { includeIncoming }),
     [products, designs, includeIncoming],
   )
-  const usableModels = (models ?? []).filter((m) => m.referenceImageIds.length > 0)
+  const usableModels = usableOf(models ?? [])
   const model = usableModels.find((m) => m.id === modelId)
-  const pending = queue.filter((it) => !it.draft)
-  const photoCount = pending.filter(needsPhotos).reduce((n, it) => n + photosPerItem(it, model?.id), 0)
+  const pending = queue.filter(isPending)
+  const relistCount = pending.filter((it) => relistState(it) === 'needed').length
+  const photoCount = pending.reduce(
+    (n, it) =>
+      n +
+      (relistState(it) === 'needed' ? relistPhotoCount(it) : needsPhotos(it) ? photosPerItem(it, model?.id) : 0),
+    0,
+  )
   const perImagePln =
     estimateImageCostUsd(settings?.imageModel ?? '', settings?.imageResolution ?? DEFAULT_IMAGE_RESOLUTION) * USD_PLN
 
@@ -147,7 +153,7 @@ export function Drafts() {
             modelId: model?.id,
             text: mode.text ?? true,
             photos: mode.photos === 'always' || (mode.photos === 'missing' && needsPhotos(item)),
-            relist: mode.relist,
+            relist: mode.relist === 'auto' ? relistState(item) === 'needed' : mode.relist,
             sales: sales ?? [],
             signal: controller.signal,
             bumpImageCount,
@@ -155,7 +161,7 @@ export function Drafts() {
           })
         } catch (e) {
           if (controller.signal.aborted) break
-          if (e instanceof GeminiError && (e.code === 'billing' || e.status === 400 || e.status === 403)) throw e
+          if (isFatalGeminiError(e)) throw e
           failed.push(`${name}: ${e instanceof Error ? e.message : 'błąd'}`)
         }
         done++
@@ -237,6 +243,7 @@ export function Drafts() {
               item={item}
               accounts={accounts}
               model={model}
+              models={usableModels}
               busy={!!run}
               generating={run?.key === item.key}
               perImagePln={perImagePln}
@@ -259,7 +266,7 @@ export function Drafts() {
             <Button
               onClick={() => {
                 setConfirmOpen(false)
-                void runItems(pending, { text: true, photos: 'missing' })
+                void runItems(pending, { text: true, photos: 'missing', relist: 'auto' })
               }}
             >
               <Sparkles size={16} /> Przygotuj
@@ -272,9 +279,17 @@ export function Drafts() {
             {pending.length} {pluralPl(pending.length, 'szkic', 'szkice', 'szkiców')}: tytuł, opis i cena z Gemini.
           </p>
           <p>
-            Nowe zdjęcia AI tylko tam, gdzie ich jeszcze nie ma: {photoCount}{' '}
-            {pluralPl(photoCount, 'zdjęcie', 'zdjęcia', 'zdjęć')}
-            {model ? ` (produkt + na modelce ${model.name})` : ' (zdjęcie produktu)'}, około{' '}
+            Nowe zdjęcia AI tylko tam, gdzie ich jeszcze nie ma
+            {model ? ` (produkt + na modelce ${model.name})` : ' (zdjęcie produktu)'}.
+          </p>
+          {relistCount > 0 && (
+            <p>
+              Już wcześniej wystawione: {relistCount}. Każda dostaje cały nowy zestaw ({RELIST_SET_SIZE} zdjęcia AI ze
+              zdjęć produktu) i nowy tekst, bez Twoich zdjęć.
+            </p>
+          )}
+          <p>
+            Razem {photoCount} {pluralPl(photoCount, 'zdjęcie', 'zdjęcia', 'zdjęć')} AI, około{' '}
             {(photoCount * perImagePln).toFixed(2).replace('.', ',')} zł.
           </p>
           <p className="text-xs text-ink-500">Na Vinted nic nie trafia samo: każde ogłoszenie dodajesz ręcznie.</p>
@@ -288,6 +303,7 @@ function DraftCard({
   item,
   accounts,
   model,
+  models,
   busy,
   generating,
   perImagePln,
@@ -296,6 +312,8 @@ function DraftCard({
   item: DraftQueueItem
   accounts: Account[]
   model?: AiModel
+  /** Modelki ze zdjęciem referencyjnym (rotacja w nowym zestawie). */
+  models: AiModel[]
   /** Trwa jakieś generowanie (nowe można zlecić dopiero po nim). */
   busy: boolean
   /** Generuje się właśnie ten przedmiot — jego pola czekają. */
@@ -351,6 +369,7 @@ function DraftCard({
           item={item}
           state={relist}
           model={model}
+          models={models}
           busy={busy}
           perImagePln={perImagePln}
           onPrepare={onPrepare}
@@ -375,6 +394,7 @@ function DraftCard({
           size={current}
           accounts={accounts}
           model={model}
+          relisted={relist !== 'none'}
           busy={busy}
           generating={generating}
           onPrepare={onPrepare}
@@ -390,6 +410,7 @@ function DraftBody({
   size,
   accounts,
   model,
+  relisted,
   busy,
   generating,
   onPrepare,
@@ -399,6 +420,8 @@ function DraftBody({
   size: string
   accounts: Account[]
   model?: AiModel
+  /** Rzecz była już wystawiona: „Nowe zdjęcia” robią cały nowy zestaw, nie zdjęcia „Studio”. */
+  relisted: boolean
   busy: boolean
   generating: boolean
   onPrepare: (mode: PrepareMode) => void
@@ -568,8 +591,16 @@ function DraftBody({
           variant="ghost"
           className="btn-sm"
           disabled={busy || !item.product.photoIds.length}
-          title={model ? `Produkt + na modelce ${model.name}` : 'Zdjęcie produktu'}
-          onClick={() => onPrepare({ text: false, photos: 'always' })}
+          title={
+            relisted
+              ? `Nowy zestaw: ${RELIST_SET_SIZE} zdjęcia AI w innych sceneriach`
+              : model
+                ? `Produkt + na modelce ${model.name}`
+                : 'Zdjęcie produktu'
+          }
+          onClick={() =>
+            onPrepare(relisted ? { relist: true, text: false } : { text: false, photos: 'always' })
+          }
         >
           <ImagePlus size={14} /> Nowe zdjęcia
         </Button>
@@ -610,13 +641,15 @@ function DraftBody({
 
 /**
  * Kolejna sztuka rzeczy, która była już wystawiona: Vinted usuwa ogłoszenie podobne do
- * poprzedniego jako duplikat, więc każda kolejna dostaje nowy zestaw — zdjęcie z telefonu
- * na okładkę, 1–2 zdjęcia AI w innej scenerii niż ostatnio i nowy tytuł z opisem.
+ * poprzedniego jako duplikat, więc każda kolejna dostaje cały nowy zestaw, zrobiony przez
+ * aplikację ze zdjęć produktu (z AliExpress): zdjęcia na modelce AI i produktu, każde
+ * w innej scenerii niż ostatnio, i nowy tytuł z opisem. Właściciel nie robi nowych zdjęć.
  */
 function RelistPanel({
   item,
   state,
   model,
+  models,
   busy,
   perImagePln,
   onPrepare,
@@ -624,64 +657,30 @@ function RelistPanel({
   item: DraftQueueItem
   state: Exclude<RelistState, 'none'>
   model?: AiModel
+  models: AiModel[]
   busy: boolean
   perImagePln: number
   onPrepare: (mode: PrepareMode) => void
 }) {
-  // Zdjęcia i historia scenerii należą do modelu (Design) albo samodzielnego produktu.
+  // Zdjęcia i historia scenerii/modelek należą do modelu (Design) albo samodzielnego produktu.
   const owner = item.kind === 'design' && item.design ? item.design : item.product
-  const originals = useLiveQuery(() => db.images.bulkGet(owner.photoIds), [owner.photoIds.join(',')])
-  const coverId = originals
-    ? relistCoverId(originals.filter((r): r is NonNullable<typeof r> => !!r), lastListedAt(item))
-    : undefined
-  const [testDone, setTestDone] = useLocalStorageState('relist-test-done', false)
-  const [uploading, setUploading] = useState(false)
-  const aiCount = 1 + (model ? 1 : 0)
-  const cost = (aiCount * perImagePln).toFixed(2).replace('.', ',')
-  const scene = nextRelistScene(owner.listingSceneIds)
-  const history = owner.listingSceneIds ?? []
-  const lastScene = sceneById(history[history.length - 1] ?? FIRST_DRAFT_SCENE)
-  const readyScene = item.draft?.sceneId ? sceneById(item.draft.sceneId) : undefined
+  const hasSource = owner.photoIds.length > 0
 
-  const onFile = async (file: File | undefined) => {
-    if (!file) return
-    setUploading(true)
-    try {
-      await addPhonePhoto(item, file)
-      toast.success('Zdjęcie z telefonu dodane ✓')
-    } catch (e) {
-      toast.error(e instanceof Error && e.message ? e.message : 'Nie udało się zapisać zdjęcia.')
-    } finally {
-      setUploading(false)
-    }
-  }
-
-  const testNote = !testDone && (
-    <div className="flex gap-2 rounded-xl bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
-      <FlaskConical size={16} className="shrink-0" />
-      <div className="space-y-1">
-        <p>
-          <b>Najpierw test ręcznie:</b> wystaw z nowym zestawem jedną sztukę ({RELIST_TEST_COST_LABEL}) i sprawdź,
-          czy ogłoszenie zostaje na Vinted (wcześniej znikało od razu). Zostało: przygotowuj tak kolejne. Vinted je
-          usunął: sam nowy zestaw nie wystarczy, kolejnych nie przygotowuj.
-        </p>
-        <button type="button" className="font-medium underline" onClick={() => setTestDone(true)}>
-          Test udany, ukryj
-        </button>
-      </div>
-    </div>
-  )
-
-  if (state === 'ready')
+  if (state === 'ready') {
+    const readyModel = models.find((m) => m.id === item.draft?.modelId)
     return (
-      <div className="space-y-2 rounded-xl border border-emerald-200 p-3 dark:border-emerald-900">
+      <div className="rounded-xl border border-emerald-200 p-3 dark:border-emerald-900">
         <p className="flex items-center gap-1.5 text-xs font-medium text-emerald-800 dark:text-emerald-300">
-          <Check size={14} className="shrink-0" /> Nowy zestaw na kolejne wystawienie: zdjęcie z telefonu, zdjęcia AI
-          {readyScene ? ` (${readyScene.label})` : ''} i nowy tekst.
+          <Check size={14} className="shrink-0" /> Nowy zestaw na kolejne wystawienie gotowy: zdjęcia AI ze zdjęć
+          produktu{readyModel ? ` (na modelce ${readyModel.name})` : ''} i nowy tekst.
         </p>
-        {testNote}
       </div>
     )
+  }
+
+  const setModel = models.find((m) => m.id === relistModelId(models, owner.listingModelIds, model?.id))
+  const shots = relistShots(owner.listingSceneIds, !!setModel)
+  const cost = (shots.length * perImagePln).toFixed(2).replace('.', ',')
 
   return (
     <div className="space-y-3 rounded-xl border border-brand-200 p-3 dark:border-brand-900">
@@ -690,54 +689,38 @@ function RelistPanel({
           <Repeat size={15} /> Kolejna sztuka: nowy zestaw
         </p>
         <p className="mt-1 text-xs text-ink-600">
-          Ta rzecz była już wystawiona. Żeby Vinted nie uznał ogłoszenia za duplikat: zdjęcie z telefonu na okładkę,{' '}
-          {aiCount === 1 ? '1 zdjęcie AI' : '2 zdjęcia AI'} w scenerii „{scene.label}” (ostatnio:{' '}
-          {lastScene?.label ?? 'Studio'}) i nowy tytuł z opisem.
+          Ta rzecz była już wystawiona. Żeby Vinted nie uznał ogłoszenia za duplikat, aplikacja sama zrobi nowe zdjęcia
+          ze zdjęć produktu i napisze nowy tytuł z opisem. Nie musisz robić zdjęć.
         </p>
       </div>
 
-      {testNote}
+      <ol className="grid grid-cols-2 gap-1.5 text-xs sm:grid-cols-4">
+        {shots.map((s, i) => {
+          const scene = sceneById(s.sceneId)
+          return (
+            <li key={s.sceneId} className="rounded-lg bg-ink-100 px-2 py-1.5 text-ink-700">
+              <span className="text-ink-400">{i + 1}.</span> {scene?.emoji}{' '}
+              {s.onModel && setModel ? `Na modelce ${setModel.name}` : 'Produkt'}
+              <span className="block text-[11px] text-ink-500">{scene?.label}</span>
+            </li>
+          )
+        })}
+      </ol>
 
-      <div className="flex items-center gap-3">
-        {coverId ? (
-          <Thumb imageId={coverId} className="h-20 w-[60px] shrink-0 rounded-lg object-cover" />
-        ) : (
-          <div className="flex h-20 w-[60px] shrink-0 items-center justify-center rounded-lg bg-ink-100 text-ink-400">
-            <Camera size={18} />
-          </div>
-        )}
-        <div className="min-w-0 flex-1 space-y-1">
-          <p className="text-xs text-ink-600">
-            {coverId ? 'Okładka: zdjęcie z telefonu ✓' : 'Zrób szybkie zdjęcie tej sztuki telefonem: będzie okładką.'}
-          </p>
-          <label
-            className={clsx(
-              'btn btn-sm cursor-pointer',
-              coverId ? 'btn-ghost' : 'btn-soft',
-              (uploading || busy) && 'pointer-events-none opacity-50',
-            )}
-          >
-            <Camera size={14} /> {uploading ? 'Zapisuję…' : coverId ? 'Zmień zdjęcie' : 'Dodaj zdjęcie z telefonu'}
-            <input
-              type="file"
-              accept="image/*"
-              className="hidden"
-              disabled={uploading || busy}
-              onChange={(e) => {
-                void onFile(e.target.files?.[0])
-                e.target.value = ''
-              }}
-            />
-          </label>
-        </div>
-      </div>
+      {!hasSource && (
+        <p className="text-xs text-amber-700 dark:text-amber-300">
+          Brak zdjęć produktu: dodaj w magazynie zdjęcia z AliExpress, z nich powstanie zestaw.
+        </p>
+      )}
+      {hasSource && !setModel && (
+        <p className="text-[11px] text-ink-500">
+          Bez modelki AI: same zdjęcia produktu. Modelkę dodasz w „Modelki AI”.
+        </p>
+      )}
 
-      <Button
-        className="btn-sm"
-        disabled={busy || uploading || !coverId}
-        onClick={() => onPrepare({ relist: true, text: true })}
-      >
-        <Sparkles size={14} /> Przygotuj nowy zestaw (ok. {cost} zł)
+      <Button className="btn-sm" disabled={busy || !hasSource} onClick={() => onPrepare({ relist: true, text: true })}>
+        <Sparkles size={14} /> Zrób nowy zestaw ({shots.length} {pluralPl(shots.length, 'zdjęcie', 'zdjęcia', 'zdjęć')}, ok.{' '}
+        {cost} zł)
       </Button>
     </div>
   )
