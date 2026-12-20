@@ -88,11 +88,9 @@ export function draftQueue(
 
 // ── Kolejne wystawienie tej samej rzeczy ────────────────────────────────────
 // Vinted usuwa ogłoszenie, które wygląda jak poprzednie (te same zdjęcia i tekst), jako
-// duplikat. Każda kolejna sztuka dostaje więc nowy zestaw: zdjęcie z telefonu na okładkę,
-// 1–2 zdjęcia AI w scenerii innej niż ostatnio i nowy tytuł z opisem.
-
-/** Szacunkowy koszt ręcznego testu jednego zestawu (2 zdjęcia AI), jak w analizie. */
-export const RELIST_TEST_COST_LABEL = 'ok. 0,80 zł'
+// duplikat. Każda kolejna sztuka dostaje więc nowy zestaw, cały z AI ze zdjęć produktu
+// (z AliExpress): zdjęcia na modelce i produktu w sceneriach innych niż ostatnio, nowy
+// tytuł z opisem. Właściciel nie robi nowych zdjęć.
 
 /**
  * Ostatnie wystawienie którejkolwiek sztuki (ms): daty wystawienia sztuk (u starszych
@@ -120,34 +118,6 @@ export function relistState(item: Pick<DraftQueueItem, 'members' | 'design' | 'd
   if (last == null) return 'none'
   const setAt = item.draft?.relistSetAt
   return setAt != null && setAt > last ? 'ready' : 'needed'
-}
-
-/** Najkrótszy dłuższy bok okładki (px): Vinted odrzuca zdjęcia poniżej 2K. */
-export const RELIST_COVER_MIN_PX = 2048
-
-/** Czy zdjęcie nadaje się na okładkę ogłoszenia (dłuższy bok co najmniej 2K). */
-export function isCoverSize(r: { width: number; height: number }): boolean {
-  return Math.max(r.width, r.height) >= RELIST_COVER_MIN_PX
-}
-
-/**
- * Zdjęcie z telefonu na okładkę: najnowsze oryginalne zdjęcie w pełnej rozdzielczości
- * dodane po ostatnim wystawieniu (zdjęcia sprzed niego były już w poprzednim ogłoszeniu).
- * Zdjęcia z edytora magazynu są zmniejszane do 1600 px, więc tu się nie liczą. undefined = brak.
- */
-export function relistCoverId(
-  originals: ReadonlyArray<{ id: string; createdAt: number; width: number; height: number }>,
-  lastListed: number | null,
-): string | undefined {
-  let best: { id: string; createdAt: number } | undefined
-  for (const r of originals)
-    if (
-      isCoverSize(r) &&
-      (lastListed == null || r.createdAt > lastListed) &&
-      (!best || r.createdAt >= best.createdAt)
-    )
-      best = r
-  return best?.id
 }
 
 /** Rozmiary czekających sztuk z liczbą, w kolejności pierwszego wystąpienia: [['38', 2], ['37', 1]]. */
