@@ -140,7 +140,8 @@ function StandaloneEditor({ id }: { id: string | undefined }) {
 
   const remove = async () => {
     if (!window.confirm('Usunąć ten produkt wraz ze zdjęciami?')) return
-    toastWithUndo('Usunięto produkt.', await deleteProductCascade(draft.id))
+    const label = draft.name.trim() ? `produkt „${draft.name.trim()}”` : 'produkt'
+    toastWithUndo(`Usunięto ${label}.`, await deleteProductCascade(draft.id), label)
     nav('/magazyn')
   }
 
@@ -352,7 +353,7 @@ function DesignEditor({ designId }: { designId: string }) {
     // Model zostaje nawet bez rozmiarów; efekt wybierze pierwszy pozostały rozmiar, jeśli jest.
     setActiveId(null)
     setDraft(null)
-    toastWithUndo(`Usunięto ${what}.`, deleted)
+    toastWithUndo(`Usunięto ${what}.`, deleted, what)
   }
   const dissolve = async () => {
     if (!window.confirm('Rozłączyć model? Każdy rozmiar dostanie własną kopię zdjęć i opisów.'))
@@ -372,7 +373,7 @@ function DesignEditor({ designId }: { designId: string }) {
       )
     )
       return
-    toastWithUndo(`Usunięto model „${name}”.`, await deleteDesignCascade(designId))
+    toastWithUndo(`Usunięto model „${name}”.`, await deleteDesignCascade(designId), `model „${name}”`)
     nav('/magazyn')
   }
 

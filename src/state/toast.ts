@@ -26,7 +26,13 @@ export const useToasts = create<ToastState>((set) => ({
   toasts: [],
   push: (type, message, opts) => {
     const id = uid()
-    set((s) => ({ toasts: [...s.toasts, { id, type, message, action: opts?.action }] }))
+    // Nowy komunikat z akcją zastępuje starsze z akcją — „Cofnij” zawsze dotyczy ostatniej zmiany.
+    set((s) => ({
+      toasts: [
+        ...(opts?.action ? s.toasts.filter((t) => !t.action) : s.toasts),
+        { id, type, message, action: opts?.action },
+      ],
+    }))
     // auto-dismiss
     setTimeout(() => {
       set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }))

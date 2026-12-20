@@ -503,6 +503,11 @@ function DesignCard({ design, members, allMembers, cover, onOpen, selecting, sel
             className={clsx('h-full w-full object-cover', allIncoming && 'opacity-50')}
             alt={design.name}
           />
+          {allMembers.length === 0 && (
+            <span className="badge absolute left-2 top-2 bg-amber-100 text-amber-800 shadow-sm">
+              Brak rozmiarów
+            </span>
+          )}
           {listedOn.length > 0 && (
             <div
               className="absolute left-2 top-2 flex max-w-[calc(100%-4rem)] flex-wrap gap-1"
@@ -527,12 +532,14 @@ function DesignCard({ design, members, allMembers, cover, onOpen, selecting, sel
             <p className="truncate font-semibold text-ink-900">{design.name || 'Bez nazwy'}</p>
             <div className="mt-0.5 flex items-center justify-between">
               <p className="truncate text-xs text-ink-400">{design.brand}</p>
-              <p className="shrink-0 text-sm font-bold text-brand-600">{priceText}</p>
+              {allMembers.length > 0 && (
+                <p className="shrink-0 text-sm font-bold text-brand-600">{priceText}</p>
+              )}
             </div>
           </div>
           <p className="mt-2 truncate text-xs text-ink-400">
             {/* Cały model (nie tylko przefiltrowane sztuki): ile zostało i ile sprzedano. */}
-            {allMembers.length === 0 && 'brak rozmiarów'}
+            {allMembers.length === 0 && 'Zdjęcia i opisy czekają na rozmiar'}
             {sizeStockParts(allMembers).map((part, i) => (
               <Fragment key={i}>
                 {i > 0 && ' · '}

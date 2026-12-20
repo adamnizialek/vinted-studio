@@ -13,7 +13,8 @@ export const UNDO_WINDOW_MS = 10_000
 export function toastWithUndo(
   message: string,
   deleted: DeletedRows | undefined,
-  onRestored?: () => void,
+  /** Co wróciło, np. „rozmiar 38” albo „model „Buty Nike””. */
+  what: string,
 ): void {
   if (!deleted) {
     toast.success(message)
@@ -30,8 +31,7 @@ export function toastWithUndo(
               toast.error('Nie da się cofnąć — model tego rozmiaru został już usunięty.')
               return
             }
-            toast.success('Przywrócono.')
-            onRestored?.()
+            toast.success(`Przywrócono ${what}.`)
           },
           () => toast.error('Nie udało się przywrócić.'),
         )
