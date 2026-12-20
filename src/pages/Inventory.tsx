@@ -52,6 +52,8 @@ export function Inventory() {
       }
     }
     const out: DisplayItem[] = singles.map((product) => ({ kind: 'single', product }))
+    // Model bez rozmiarów (usunięto ostatni) nadal jest w Magazynie — ze zdjęciami i opisami.
+    for (const d of designsById.values()) if (!groups.has(d.id)) groups.set(d.id, [])
     for (const [designId, members] of groups) {
       const design = designsById.get(designId)!
       out.push({
@@ -135,7 +137,9 @@ export function Inventory() {
       // what's actually in the magazine. Hide the whole model if nothing remains.
       const { design, members } = it
       const shown = members.filter((m) => passesInventoryFilter(m, f, design.listings))
-      if (shown.length === 0) continue
+      // Pusty model (bez rozmiarów) widać w domyślnym widoku — inaczej nie byłoby do niego drogi.
+      const emptyShown = members.length === 0 && status === 'all' && accountId === 'all'
+      if (shown.length === 0 && !emptyShown) continue
       if (needle) {
         const designText = [design.name, design.brand, design.category, ...design.tags]
           .filter(Boolean)
@@ -499,6 +503,11 @@ function DesignCard({ design, members, allMembers, cover, onOpen, selecting, sel
             className={clsx('h-full w-full object-cover', allIncoming && 'opacity-50')}
             alt={design.name}
           />
+          {allMembers.length === 0 && (
+            <span className="badge absolute left-2 top-2 bg-amber-100 text-amber-800 shadow-sm">
+              Brak rozmiarów
+            </span>
+          )}
           {listedOn.length > 0 && (
             <div
               className="absolute left-2 top-2 flex max-w-[calc(100%-4rem)] flex-wrap gap-1"
@@ -523,11 +532,14 @@ function DesignCard({ design, members, allMembers, cover, onOpen, selecting, sel
             <p className="truncate font-semibold text-ink-900">{design.name || 'Bez nazwy'}</p>
             <div className="mt-0.5 flex items-center justify-between">
               <p className="truncate text-xs text-ink-400">{design.brand}</p>
-              <p className="shrink-0 text-sm font-bold text-brand-600">{priceText}</p>
+              {allMembers.length > 0 && (
+                <p className="shrink-0 text-sm font-bold text-brand-600">{priceText}</p>
+              )}
             </div>
           </div>
           <p className="mt-2 truncate text-xs text-ink-400">
             {/* Cały model (nie tylko przefiltrowane sztuki): ile zostało i ile sprzedano. */}
+            {allMembers.length === 0 && 'Zdjęcia i opisy czekają na rozmiar'}
             {sizeStockParts(allMembers).map((part, i) => (
               <Fragment key={i}>
                 {i > 0 && ' · '}

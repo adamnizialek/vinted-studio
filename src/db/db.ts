@@ -47,6 +47,12 @@ export interface OutboxEntry {
   deleted: 0 | 1
   /** Czas zmiany (ms) — uzywany przy budowaniu pushu, zwlaszcza dla tombstone'ow. */
   updatedAt: number
+  /**
+   * Tombstone usuniecia, ktore mozna jeszcze cofnac: synchronizacja go nie wypycha
+   * przed tym czasem (ms), wiec chmura (w tym zdjecia w R2) zostaje nietknieta do
+   * konca okna „Cofnij”. Brak = wypychaj od razu.
+   */
+  holdUntil?: number
 }
 
 /** Pojedyncza wartosc metadanych synchronizacji (np. kursor, id urzadzenia). */
@@ -307,43 +313,67 @@ export async function saveSettings(patch: Partial<AppSettings>): Promise<AppSett
 }
 
 // ---------------------------------------------------------------------------
-// Kaskadowe usuwanie (soft — propaguje sie przez tombstone'y w outboxie)
+// Kaskadowe usuwanie z mozliwoscia cofniecia („Cofnij”)
 // ---------------------------------------------------------------------------
 
 /**
- * Usuwa produkt wraz z powiazanymi obrazami (kaskada).
- * Nie usuwa wpisow sprzedazy — tam zostaje zdenormalizowana nazwa produktu.
+ * Jak dlugo tombstone'y usuniecia przez uzytkownika czekaja na tym urzadzeniu, zanim
+ * synchronizacja je wypchnie (okno „Cofnij” + zapas). Tombstone obrazu kasuje jego
+ * blob w R2, wiec bez tego wstrzymania cofniecie po synchronizacji (~4 s) nie mialoby
+ * z czego odtworzyc zdjec, ktorych pelny plik nie lezy lokalnie.
  */
-export async function deleteProductCascade(productId: string): Promise<void> {
-  const product = await db.products.get(productId)
-  if (!product) return
-  // Rozmiar nalezacy do modelu: nie ma wlasnych obrazow (sa wspolne na modelu).
-  if (product.designId) {
-    const designId = product.designId
-    await db.transaction(
-      'rw',
-      [db.products, db.designs, db.images, db.outbox, db.blob_outbox],
-      async () => {
-        const siblings = await db.products.where('designId').equals(designId).count()
-        if (siblings <= 1) {
-          await deleteDesignCascade(designId) // ostatni rozmiar -> usun model (nested, reuses tx)
-        } else {
-          await deleteEntity('products', productId) // nested, reuses tx
-        }
-      },
-    )
-    return
+export const DELETE_HOLD_MS = 30_000
+
+/** Wiersz usuniety przez uzytkownika, dokladnie taki, jaki byl przed usunieciem. */
+type DeletedRow = { [K in SyncTable]: { table: K; rec: EntityMap[K] } }[SyncTable]
+
+/** Wszystko, co zabralo jedno usuniecie — wystarcza, by je w calosci cofnac. */
+export interface DeletedRows {
+  /** W kolejnosci przywracania (model przed swoimi rozmiarami). */
+  rows: DeletedRow[]
+  /** Obrazy, ktorych pelny plik czekal na wyslanie do R2 (lokalna kolejka blob_outbox). */
+  blobUploads: string[]
+}
+
+const cascadeTables = () => [db.products, db.designs, db.images, db.outbox, db.blob_outbox]
+
+/** Usuwa wiersz lokalnie i kolejkuje WSTRZYMANY tombstone (patrz DELETE_HOLD_MS). */
+async function deleteHeld(table: SyncTable, id: string, now: number): Promise<void> {
+  await tableOf(table).delete(id)
+  await db.outbox.put({ table, id, deleted: 1, updatedAt: now, holdUntil: now + DELETE_HOLD_MS })
+}
+
+/** Zapamietuje i usuwa obrazy (wraz z ich miejscem w kolejce wysylki do R2). */
+async function takeImages(ids: string[], out: DeletedRows, now: number): Promise<void> {
+  for (const imgId of ids) {
+    const img = await db.images.get(imgId)
+    if (img) out.rows.push({ table: 'images', rec: img })
+    if (await db.blob_outbox.get(imgId)) out.blobUploads.push(imgId)
+    await deleteHeld('images', imgId, now)
+    await db.blob_outbox.delete(imgId)
   }
-  // --- istniejaca sciezka samodzielna (BEZ ZMIAN) ---
-  const imageIds = [...product.photoIds, ...product.generatedPhotoIds]
+}
+
+/**
+ * Usuwa JEDEN produkt. Rozmiar modelu (designId) znika sam — model, jego zdjecia,
+ * opisy, ogloszenia i szkic zostaja ZAWSZE, takze gdy to byl ostatni rozmiar (model
+ * bez rozmiarow czeka w Magazynie na nowy rozmiar). Caly model usuwa wylacznie
+ * deleteDesignCascade. Samodzielny produkt idzie razem ze swoimi zdjeciami.
+ * Nie usuwa wpisow sprzedazy — tam zostaje zdenormalizowana nazwa produktu.
+ * Zwraca, co usunieto (dla „Cofnij”: restoreDeleted), albo undefined, gdy nie bylo czego.
+ */
+export async function deleteProductCascade(productId: string): Promise<DeletedRows | undefined> {
   const now = Date.now()
-  await db.transaction('rw', db.products, db.images, db.outbox, async () => {
-    for (const imgId of imageIds) {
-      await db.images.delete(imgId)
-      await db.outbox.put({ table: 'images', id: imgId, deleted: 1, updatedAt: now })
+  return db.transaction('rw', cascadeTables(), async () => {
+    const product = await db.products.get(productId)
+    if (!product) return undefined
+    const out: DeletedRows = { rows: [{ table: 'products', rec: product }], blobUploads: [] }
+    // Rozmiar modelu nie ma wlasnych obrazow (sa wspolne na modelu) — idzie tylko on.
+    if (!product.designId) {
+      await takeImages([...product.photoIds, ...product.generatedPhotoIds], out, now)
     }
-    await db.products.delete(productId)
-    await db.outbox.put({ table: 'products', id: productId, deleted: 1, updatedAt: now })
+    await deleteHeld('products', productId, now)
+    return out
   })
 }
 
@@ -957,6 +987,8 @@ export async function dissolveDesign(designId: string): Promise<void> {
       const design = await db.designs.get(designId)
       if (!design) return
       const members = await db.products.where('designId').equals(designId).toArray()
+      // Model bez rozmiarów: nie ma komu dać kopii — rozłączenie byłoby cichym usunięciem.
+      if (members.length === 0) return
       for (const m of members) {
         const photoIds: string[] = []
         for (const imgId of design.photoIds) {
@@ -998,28 +1030,59 @@ export async function dissolveDesign(designId: string): Promise<void> {
   )
 }
 
-/** Kaskadowe usuniecie modelu: model + wspoldzielone obrazy + WSZYSCY czlonkowie. */
-export async function deleteDesignCascade(designId: string): Promise<void> {
+/**
+ * Kaskadowe usuniecie CALEGO modelu: model + wspoldzielone obrazy + WSZYSCY czlonkowie.
+ * Zwraca, co usunieto (dla „Cofnij”: restoreDeleted), albo undefined, gdy nie bylo modelu.
+ */
+export async function deleteDesignCascade(designId: string): Promise<DeletedRows | undefined> {
   const now = Date.now()
-  await db.transaction(
-    'rw', [db.products, db.designs, db.images, db.outbox, db.blob_outbox],
-    async () => {
-      const design = await db.designs.get(designId)
-      if (!design) return
-      for (const imgId of [...design.photoIds, ...design.generatedPhotoIds]) {
-        await db.images.delete(imgId)
-        await db.outbox.put({ table: 'images', id: imgId, deleted: 1, updatedAt: now })
-        await db.blob_outbox.delete(imgId)
-      }
-      const members = await db.products.where('designId').equals(designId).toArray()
-      for (const m of members) {
-        await db.products.delete(m.id)
-        await db.outbox.put({ table: 'products', id: m.id, deleted: 1, updatedAt: now })
-      }
-      await db.designs.delete(designId)
-      await db.outbox.put({ table: 'designs', id: designId, deleted: 1, updatedAt: now })
-    },
-  )
+  return db.transaction('rw', cascadeTables(), async () => {
+    const design = await db.designs.get(designId)
+    if (!design) return undefined
+    const out: DeletedRows = { rows: [{ table: 'designs', rec: design }], blobUploads: [] }
+    await takeImages([...design.photoIds, ...design.generatedPhotoIds], out, now)
+    const members = await db.products.where('designId').equals(designId).toArray()
+    for (const m of members) {
+      out.rows.push({ table: 'products', rec: m })
+      await deleteHeld('products', m.id, now)
+    }
+    await deleteHeld('designs', designId, now)
+    return out
+  })
+}
+
+/**
+ * Cofa usuniecie: przywraca kazdy wiersz dokladnie takim, jaki byl (obrazy z plikami),
+ * z nowym `updatedAt`, i kolejkuje upserty — zastepuja one wstrzymane tombstone'y,
+ * wiec chmura i inne urzadzenia nigdy nie zobacza usuniecia (albo zobacza powrot).
+ * Zwraca false i niczego nie zmienia, gdy rozmiaru nie ma gdzie przywrocic, bo jego
+ * model zostal w miedzyczasie usuniety.
+ */
+export async function restoreDeleted(deleted: DeletedRows): Promise<boolean> {
+  const now = Date.now()
+  return db.transaction('rw', cascadeTables(), async () => {
+    const restoringDesigns = new Set(
+      deleted.rows.filter((r) => r.table === 'designs').map((r) => r.rec.id),
+    )
+    for (const r of deleted.rows) {
+      if (r.table !== 'products' || !r.rec.designId || restoringDesigns.has(r.rec.designId)) continue
+      if (!(await db.designs.get(r.rec.designId))) return false
+    }
+    const uploads = new Set(deleted.blobUploads)
+    for (const r of deleted.rows) {
+      const queued = await db.outbox.get([r.table, r.rec.id])
+      // Wstrzymany tombstone wciaz tu jest = chmura (i plik w R2) nietknieta. Jesli juz
+      // wyszedl, R2 skasowal plik obrazu — trzeba go wyslac ponownie z lokalnej kopii.
+      const reachedCloud = !(queued?.deleted === 1 && queued.holdUntil != null)
+      await tableOf(r.table).put({ ...r.rec, updatedAt: now } as never)
+      await db.outbox.put({ table: r.table, id: r.rec.id, deleted: 0, updatedAt: now })
+      if (r.table === 'images' && r.rec.blob && reachedCloud) uploads.add(r.rec.id)
+    }
+    for (const id of uploads) {
+      if ((await db.images.get(id))?.blob) await db.blob_outbox.put({ id })
+    }
+    return true
+  })
 }
 
 /** Dodaje nowy, pusty rozmiar do modelu (odgornie). Pola per-size z `seed`. */

@@ -45,6 +45,7 @@ import { resolveProduct, SHARED_FIELDS, visibleSizes } from '@/lib/designs'
 import { uid } from '@/lib/id'
 import { useSettings } from '@/state/settings'
 import { toast } from '@/state/toast'
+import { toastWithUndo } from '@/lib/undoDelete'
 import {
   CATEGORY_SUGGESTIONS,
   CURRENCY_OPTIONS,
@@ -139,8 +140,8 @@ function StandaloneEditor({ id }: { id: string | undefined }) {
 
   const remove = async () => {
     if (!window.confirm('Usunąć ten produkt wraz ze zdjęciami?')) return
-    await deleteProductCascade(draft.id)
-    toast.success('Usunięto produkt.')
+    const label = draft.name.trim() ? `produkt „${draft.name.trim()}”` : 'produkt'
+    toastWithUndo(`Usunięto ${label}.`, await deleteProductCascade(draft.id), label)
     nav('/magazyn')
   }
 
@@ -280,6 +281,12 @@ function DesignEditor({ designId }: { designId: string }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeId, design?.id, members?.length])
 
+  // Wybrany rozmiar zniknął (usunięty, także ostatni) — nie trzymaj jego starego draftu,
+  // bo nagłówek pokazywałby status i „Sprzedane” rozmiaru, którego już nie ma.
+  useEffect(() => {
+    if (members && !members.some((m) => m.id === activeId)) setDraft(null)
+  }, [members, activeId])
+
   // Pola cyklu życia sztuki zmienia też wybór ogłoszeń modelu (poza draftem) — dociągnij
   // je z bazy, żeby status, konto i okno sprzedaży nie pokazywały starego stanu.
   const live = members?.find((x) => x.id === activeId)
@@ -339,11 +346,14 @@ function DesignEditor({ designId }: { designId: string }) {
   }
   const removeSize = async () => {
     if (!activeId) return
-    if (!window.confirm('Usunąć ten rozmiar?')) return
-    await deleteProductCascade(activeId)
-    const remaining = await db.products.where('designId').equals(designId).count()
-    if (remaining === 0) nav('/magazyn')
-    else setActiveId(null) // efekt wybierze pierwszy pozostaly rozmiar
+    const size = draft?.sizeLabel?.trim()
+    const what = size ? `rozmiar ${size}` : 'ten rozmiar'
+    if (!window.confirm(`Usunąć ${what}? Model, jego zdjęcia i opisy zostają.`)) return
+    const deleted = await deleteProductCascade(activeId)
+    // Model zostaje nawet bez rozmiarów; efekt wybierze pierwszy pozostały rozmiar, jeśli jest.
+    setActiveId(null)
+    setDraft(null)
+    toastWithUndo(`Usunięto ${what}.`, deleted, what)
   }
   const dissolve = async () => {
     if (!window.confirm('Rozłączyć model? Każdy rozmiar dostanie własną kopię zdjęć i opisów.'))
@@ -352,8 +362,18 @@ function DesignEditor({ designId }: { designId: string }) {
     nav('/magazyn')
   }
   const removeModel = async () => {
-    if (!window.confirm('Usunąć cały model wraz ze wszystkimi rozmiarami i zdjęciami?')) return
-    await deleteDesignCascade(designId)
+    const name = design.name.trim() || 'Bez nazwy'
+    const sizes = members?.length ?? 0
+    if (
+      !window.confirm(
+        `Usunąć CAŁY model „${name}”` +
+          (sizes ? ` ze wszystkimi rozmiarami (${sizes})` : '') +
+          ' razem ze zdjęciami i opisami?' +
+          (sizes ? '\n\nŻeby usunąć tylko jeden rozmiar, użyj „Usuń ten rozmiar” pod nim.' : ''),
+      )
+    )
+      return
+    toastWithUndo(`Usunięto model „${name}”.`, await deleteDesignCascade(designId), `model „${name}”`)
     nav('/magazyn')
   }
 
@@ -391,9 +411,12 @@ function DesignEditor({ designId }: { designId: string }) {
               <Check size={16} /> Sprzedane
             </Button>
           )}
-          <Button variant="ghost" onClick={dissolve}>
-            <Unlink size={16} /> Rozłącz model
-          </Button>
+          {/* Bez rozmiarów nie ma komu dać kopii — rozłączenie usunęłoby model ze zdjęciami. */}
+          {(members?.length ?? 0) > 0 && (
+            <Button variant="ghost" onClick={dissolve}>
+              <Unlink size={16} /> Rozłącz model
+            </Button>
+          )}
           <Button variant="danger" onClick={removeModel}>
             <Trash2 size={16} /> Usuń model
           </Button>
@@ -435,14 +458,27 @@ function DesignEditor({ designId }: { designId: string }) {
             </button>
           )
         })}
-        <button
-          onClick={addSize}
-          className="rounded-full bg-ink-100 px-3 py-1.5 text-sm font-medium text-ink-600 hover:bg-ink-200"
-        >
-          <Plus size={14} className="-mt-0.5 mr-1 inline" /> Dodaj rozmiar
-        </button>
+        {(members?.length ?? 0) > 0 && (
+          <button
+            onClick={addSize}
+            className="rounded-full bg-ink-100 px-3 py-1.5 text-sm font-medium text-ink-600 hover:bg-ink-200"
+          >
+            <Plus size={14} className="-mt-0.5 mr-1 inline" /> Dodaj rozmiar
+          </button>
+        )}
       </div>
 
+      {members && members.length === 0 && (
+        <EmptyDesign
+          name={design.name}
+          imageIds={[...design.photoIds, ...design.generatedPhotoIds]}
+          descriptions={design.descriptions.length}
+          onAddSize={addSize}
+        />
+      )}
+
+      {(!members || members.length > 0) && (
+      <>
       <input
         value={draft?.name ?? ''}
         onChange={(e) => update({ name: e.target.value })}
@@ -486,6 +522,8 @@ function DesignEditor({ designId }: { designId: string }) {
         {draft && tab === 'zdjecia' && <PhotosTab draft={draft} update={update} imageLink={{ designId }} />}
         {draft && tab === 'opisy' && <DescriptionsTab draft={draft} update={update} />}
       </div>
+      </>
+      )}
 
       {draft && (
         <SoldModal
@@ -510,6 +548,35 @@ function DesignEditor({ designId }: { designId: string }) {
           </Button>
         </div>
       )}
+    </div>
+  )
+}
+
+// Model bez żadnego rozmiaru (np. po usunięciu ostatniego): zdjęcia i opisy zostają,
+// czekając na nowy rozmiar. Cały model usuwa tylko „Usuń model” u góry.
+function EmptyDesign({ name, imageIds, descriptions, onAddSize }: {
+  name: string; imageIds: string[]; descriptions: number; onAddSize: () => void
+}) {
+  return (
+    <div>
+      <h1 className="text-2xl font-semibold tracking-[-0.02em] text-ink-900">{name || 'Bez nazwy'}</h1>
+      <div className="mt-4 rounded-2xl border border-dashed border-ink-200 p-5">
+        <p className="font-semibold text-ink-800">Ten model nie ma teraz żadnego rozmiaru.</p>
+        <p className="mt-1 text-sm text-ink-500">
+          Zdjęcia ({imageIds.length}) i opisy ({descriptions}) zostały. Dodaj rozmiar, kiedy znów
+          będzie na stanie.
+        </p>
+        {imageIds.length > 0 && (
+          <div className="mt-4 grid grid-cols-4 gap-2 sm:grid-cols-6">
+            {imageIds.slice(0, 12).map((id) => (
+              <Thumb key={id} imageId={id} className="aspect-square w-full rounded-lg object-cover" />
+            ))}
+          </div>
+        )}
+        <Button className="mt-4" onClick={onAddSize}>
+          <Plus size={16} /> Dodaj rozmiar
+        </Button>
+      </div>
     </div>
   )
 }
