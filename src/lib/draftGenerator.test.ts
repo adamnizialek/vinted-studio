@@ -217,6 +217,48 @@ describe('prepareDraft — relist set (all AI, from the product photos)', () => 
     expect(generateImage).toHaveBeenCalledTimes(1)
   })
 
+  it('a billing error mid-set keeps the paid photos in the draft, then reports the error', async () => {
+    await seed(['orig'])
+    vi.mocked(generateImage)
+      .mockResolvedValueOnce({ images: [{ base64: 'AAAA', mime: 'image/jpeg' }] } as never)
+      .mockResolvedValueOnce({ images: [{ base64: 'AAAA', mime: 'image/jpeg' }] } as never)
+      .mockRejectedValueOnce(new GeminiError('billing', 429, false, 'billing'))
+    await expect(relistRun()).rejects.toThrow('billing')
+    expect(generateImage).toHaveBeenCalledTimes(3)
+    const draft = (await queueItem()).draft
+    expect(draft?.photoIds).toEqual(['gen-1', 'gen-2'])
+    expect(draft?.title).toBe('czarne kowbojki z plisą damskie')
+    expect(draft?.warnings?.some((w) => w.startsWith('Nie wyszło 2 z 4'))).toBe(true)
+  })
+
+  it('writes the text before paying for photos, so a failed text spends nothing on images', async () => {
+    await seed(['orig'])
+    vi.mocked(extractFromImages).mockRejectedValueOnce(new Error('timeout'))
+    await expect(relistRun()).rejects.toThrow('timeout')
+    expect(generateImage).not.toHaveBeenCalled()
+  })
+
+  it('picks the oldest model on a tie, as the screen shows it (not by id order)', async () => {
+    await seed(['orig'])
+    for (const [id, createdAt] of [['z-old', 1], ['a-new', 2]] as const) {
+      await db.images.put({ ...img(`ref-${id}`, 10), kind: 'reference', designId: undefined, modelId: id })
+      await db.models.put({ ...model(id), createdAt })
+    }
+    const saved = await relistRun()
+    expect(saved.modelId).toBe('z-old')
+  })
+
+  it('does not claim a model when its photos could not be made', async () => {
+    await seed(['orig'])
+    await addModels('m1')
+    await db.images.delete('ref-m1')
+    const saved = await relistRun()
+    expect(saved.photoIds).toHaveLength(2)
+    expect(saved.modelId).toBeUndefined()
+    expect(saved.warnings?.some((w) => w.startsWith('Nie wyszło 2 z 4'))).toBe(true)
+    expect((await db.designs.get('d'))?.listingModelIds).toBeUndefined()
+  })
+
   it('a fresh set of photos for a ready set keeps its new text', async () => {
     await seed(['orig'])
     await relistRun()

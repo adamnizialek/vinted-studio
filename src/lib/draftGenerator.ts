@@ -123,20 +123,25 @@ export function isFatalGeminiError(e: unknown): boolean {
 
 interface GeneratedSet {
   ids: ID[]
-  /** Ile zdjęć z planu się nie udało (pozostałe zostają). */
+  /** Ile zdjęć z planu nie powstało (pozostałe zostają). */
   failed: number
+  /** Czy powstało choć jedno zdjęcie na modelce. */
+  onModel: boolean
+  /** Przerwanie albo brak płatności po części zdjęć: zapisz je, potem rzuć ten błąd. */
+  stopped?: unknown
 }
 
 /**
  * Generuje zdjęcia z planu po kolei. Pojedyncze nieudane zdjęcie nie przekreśla
- * zapłaconych już pozostałych; przerwanie, brak płatności albo zero udanych — rzuca.
+ * zapłaconych już pozostałych. Przerwanie albo brak płatności kończy od razu: bez
+ * żadnego zdjęcia rzuca, a po części zwraca je ze `stopped` (zapłacone nie przepadają).
  */
 async function generatePhotos(item: DraftQueueItem, opts: DraftRunOptions, plan: PhotoPlan): Promise<GeneratedSet> {
   const { settings } = opts
   const product = item.product
   const sourceIds = plan.sourceIds ?? product.photoIds.slice(0, 2)
   const productInputs = await inlines(sourceIds)
-  if (!productInputs.length) return { ids: [], failed: 0 }
+  if (!productInputs.length) return { ids: [], failed: 0, onModel: false }
   const model = plan.modelId ? await db.models.get(plan.modelId) : undefined
   const refIds = model?.referenceImageIds.length
     ? (() => {
@@ -158,8 +163,11 @@ async function generatePhotos(item: DraftQueueItem, opts: DraftRunOptions, plan:
   const shots = plan.shots.filter((s) => !s.onModel || (model && modelInputs.length))
   const many = shots.length > 2
   const saved: ID[] = []
-  let failed = 0
+  let onModel = false
   let lastError: unknown
+  let stopped: unknown
+  // Nieudane = wszystko z planu, co nie powstało (też zdjęcia na modelce, które odpadły).
+  const result = () => ({ ids: saved, failed: plan.shots.length - saved.length, onModel, stopped })
 
   for (const [i, shot] of shots.entries()) {
     const n = many ? ` ${i + 1}/${shots.length}` : ''
@@ -187,10 +195,7 @@ async function generatePhotos(item: DraftQueueItem, opts: DraftRunOptions, plan:
       const { images } = await generateImage(prompt, inputs, imageOpts)
       await opts.bumpImageCount?.(images.length)
       const img = images[0]
-      if (!img) {
-        failed++
-        continue
-      }
+      if (!img) continue
       const rec = await saveGeneratedToTarget(rawTarget(item), img, {
         ...(shot.onModel && model ? { modelId: model.id } : {}),
         prompt,
@@ -198,14 +203,18 @@ async function generatePhotos(item: DraftQueueItem, opts: DraftRunOptions, plan:
         sourceImageIds: shot.onModel ? [...refIds, ...sourceIds] : sourceIds,
       })
       saved.push(rec.id)
+      if (shot.onModel) onModel = true
     } catch (e) {
-      if (opts.signal?.aborted || isFatalGeminiError(e)) throw e
-      failed++
+      if (opts.signal?.aborted || isFatalGeminiError(e)) {
+        if (!saved.length) throw e
+        stopped = e
+        break
+      }
       lastError = e
     }
   }
   if (!saved.length && lastError) throw lastError
-  return { ids: saved, failed }
+  return result()
 }
 
 type DraftTarget = Pick<DraftQueueItem, 'kind' | 'key'>
@@ -272,23 +281,8 @@ export async function prepareDraft(item: DraftQueueItem, opts: DraftRunOptions):
   const existing = async (ids: ID[]) =>
     (await db.images.bulkGet(ids)).filter((r): r is NonNullable<typeof r> => !!r).map((r) => r.id)
   let photoIds = await existing(prev?.photoIds ?? item.product.generatedPhotoIds)
-  let freshPhotos = false
-  let partialWarning: string | undefined
   // Kolejne wystawienie: plan sprawdzamy przed płatnym generowaniem (bez zdjęć produktu nic nie kosztuje).
   const relist = opts.relist ? await relistPlan(item, opts.modelId) : undefined
-  if (relist) {
-    const fresh = await generatePhotos(item, opts, relist)
-    if (!fresh.ids.length) throw new Error('Nie udało się wygenerować zdjęć AI. Spróbuj ponownie.')
-    photoIds = fresh.ids
-    freshPhotos = true
-    if (fresh.failed) partialWarning = partialSetWarning(fresh.failed, relist.shots.length)
-  } else if (opts.photos) {
-    const fresh = await generatePhotos(item, opts, firstPlan(opts.modelId))
-    if (fresh.ids.length) {
-      photoIds = fresh.ids
-      freshPhotos = true
-    }
-  }
   // Tekst poprzedniego ogłoszenia piszemy od nowa; tekst świeżego zestawu zostaje (chyba że `text`).
   const rewrite = !!relist && relistState({ ...item, draft: prev }) !== 'ready'
 
@@ -318,6 +312,25 @@ export async function prepareDraft(item: DraftQueueItem, opts: DraftRunOptions):
     })
     text = parseDraftResponse(raw)
   }
+
+  // Zdjęcia po tekście: tani tekst, który się nie uda, nie zostawia zapłaconych zdjęć poza
+  // szkicem. Przerwanie po części zdjęć zapisuje tę część i dopiero potem rzuca.
+  let freshPhotos = false
+  let partialWarning: string | undefined
+  let usedModel = false
+  let stopped: unknown
+  if (relist || opts.photos) {
+    const plan = relist ?? firstPlan(opts.modelId)
+    const fresh = await generatePhotos(item, opts, plan)
+    if (relist && !fresh.ids.length) throw new Error('Nie udało się wygenerować zdjęć AI. Spróbuj ponownie.')
+    if (fresh.ids.length) {
+      photoIds = fresh.ids
+      freshPhotos = true
+      if (fresh.failed) partialWarning = partialSetWarning(fresh.failed, plan.shots.length)
+    }
+    usedModel = fresh.onModel
+    stopped = fresh.stopped
+  }
   // Cena wpisana ręcznie zostaje; inaczej liczymy od nowa (sprzedaże mogły dojść).
   const price =
     prev?.priceBasis === 'manual'
@@ -339,7 +352,7 @@ export async function prepareDraft(item: DraftQueueItem, opts: DraftRunOptions):
     // Zwykłe nowe zdjęcia (te same „Studio” co pierwszy szkic) to już nie zestaw na kolejne wystawienie.
     relistSetAt: relist ? undefined : freshPhotos ? undefined : prev?.relistSetAt,
     sceneId: relist ? relist.shots[0].sceneId : freshPhotos ? undefined : prev?.sceneId,
-    modelId: relist ? relist.modelId : freshPhotos ? undefined : prev?.modelId,
+    modelId: relist ? (usedModel ? relist.modelId : undefined) : freshPhotos ? undefined : prev?.modelId,
     createdAt: prev?.createdAt ?? now,
     updatedAt: now,
   }
@@ -390,7 +403,8 @@ export async function prepareDraft(item: DraftQueueItem, opts: DraftRunOptions):
     return saved
   })
   if (!saved) throw new Error('Szkic został usunięty w trakcie generowania.')
-  if (relist) await recordRelist(item, relist)
+  if (relist) await recordRelist(item, relist, usedModel)
+  if (stopped) throw stopped
   return saved
 }
 
@@ -418,7 +432,9 @@ export async function relistPlan(item: DraftQueueItem, chosenModelId?: ID): Prom
   )
   if (!originals.length)
     throw new Error('Brak zdjęć produktu: dodaj w magazynie zdjęcia z AliExpress, z nich powstanie nowy zestaw.')
-  const modelId = relistModelId(usableModels(await db.models.toArray()), owner?.listingModelIds, chosenModelId)
+  // Ta sama kolejność co lista na ekranie (od najstarszej), więc remis wybiera modelkę, którą panel pokazał.
+  const models = usableModels(await db.models.orderBy('createdAt').toArray())
+  const modelId = relistModelId(models, owner?.listingModelIds, chosenModelId)
   return {
     modelId,
     sourceIds: originals.slice(0, 2).map((r) => r.id),
@@ -427,13 +443,14 @@ export async function relistPlan(item: DraftQueueItem, chosenModelId?: ID): Prom
 }
 
 /** Dopisuje scenerie i modelkę zestawu do historii modelu/produktu (rotacja przy następnym wystawieniu). */
-async function recordRelist(item: DraftTarget, plan: RelistPlan): Promise<void> {
+async function recordRelist(item: DraftTarget, plan: RelistPlan, usedModel: boolean): Promise<void> {
   const table = item.kind === 'design' ? db.designs : db.products
   await db.transaction('rw', table, db.outbox, async () => {
     const owner = await ownerOf(item)
     if (!owner) return
     const listingSceneIds = withRelistScene(owner.listingSceneIds, plan.shots[0].sceneId)
-    const listingModelIds = plan.modelId
+    const listingModelIds =
+      plan.modelId && usedModel
       ? [...(owner.listingModelIds ?? []), plan.modelId].slice(-20)
       : owner.listingModelIds
     if (item.kind === 'design') await patchEntity('designs', item.key, { listingSceneIds, listingModelIds })
