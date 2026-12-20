@@ -280,6 +280,12 @@ function DesignEditor({ designId }: { designId: string }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeId, design?.id, members?.length])
 
+  // Wybrany rozmiar zniknął (usunięty, także ostatni) — nie trzymaj jego starego draftu,
+  // bo nagłówek pokazywałby status i „Sprzedane” rozmiaru, którego już nie ma.
+  useEffect(() => {
+    if (members && !members.some((m) => m.id === activeId)) setDraft(null)
+  }, [members, activeId])
+
   // Pola cyklu życia sztuki zmienia też wybór ogłoszeń modelu (poza draftem) — dociągnij
   // je z bazy, żeby status, konto i okno sprzedaży nie pokazywały starego stanu.
   const live = members?.find((x) => x.id === activeId)
@@ -360,8 +366,9 @@ function DesignEditor({ designId }: { designId: string }) {
     if (
       !window.confirm(
         `Usunąć CAŁY model „${name}”` +
-          (sizes ? ` z wszystkimi rozmiarami (${sizes})` : '') +
-          ', zdjęciami i opisami?\n\nŻeby usunąć tylko jeden rozmiar, użyj „Usuń ten rozmiar” pod nim.',
+          (sizes ? ` ze wszystkimi rozmiarami (${sizes})` : '') +
+          ' razem ze zdjęciami i opisami?' +
+          (sizes ? '\n\nŻeby usunąć tylko jeden rozmiar, użyj „Usuń ten rozmiar” pod nim.' : ''),
       )
     )
       return
@@ -403,9 +410,12 @@ function DesignEditor({ designId }: { designId: string }) {
               <Check size={16} /> Sprzedane
             </Button>
           )}
-          <Button variant="ghost" onClick={dissolve}>
-            <Unlink size={16} /> Rozłącz model
-          </Button>
+          {/* Bez rozmiarów nie ma komu dać kopii — rozłączenie usunęłoby model ze zdjęciami. */}
+          {(members?.length ?? 0) > 0 && (
+            <Button variant="ghost" onClick={dissolve}>
+              <Unlink size={16} /> Rozłącz model
+            </Button>
+          )}
           <Button variant="danger" onClick={removeModel}>
             <Trash2 size={16} /> Usuń model
           </Button>
@@ -447,12 +457,14 @@ function DesignEditor({ designId }: { designId: string }) {
             </button>
           )
         })}
-        <button
-          onClick={addSize}
-          className="rounded-full bg-ink-100 px-3 py-1.5 text-sm font-medium text-ink-600 hover:bg-ink-200"
-        >
-          <Plus size={14} className="-mt-0.5 mr-1 inline" /> Dodaj rozmiar
-        </button>
+        {(members?.length ?? 0) > 0 && (
+          <button
+            onClick={addSize}
+            className="rounded-full bg-ink-100 px-3 py-1.5 text-sm font-medium text-ink-600 hover:bg-ink-200"
+          >
+            <Plus size={14} className="-mt-0.5 mr-1 inline" /> Dodaj rozmiar
+          </button>
+        )}
       </div>
 
       {members && members.length === 0 && (

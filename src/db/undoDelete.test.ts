@@ -6,6 +6,7 @@ import {
   DELETE_HOLD_MS,
   deleteDesignCascade,
   deleteProductCascade,
+  dissolveDesign,
   restoreDeleted,
 } from './db'
 import type { Design, ImageRecord, Product } from './types'
@@ -85,6 +86,17 @@ describe('deleting sizes never wipes the model', () => {
     expect(await db.blob_outbox.get('g1')).toBeTruthy()
     expect(await db.outbox.get(['designs', 'd1'])).toBeUndefined()
     expect(await db.outbox.get(['images', 'i1'])).toBeUndefined()
+  })
+})
+
+describe('a model with no sizes', () => {
+  it('is not deleted by dissolving it (no one to copy the photos to)', async () => {
+    await seedShoes()
+    await deleteProductCascade('p38')
+    await deleteProductCascade('p39')
+    await dissolveDesign('d1')
+    expect(await db.designs.get('d1')).toBeTruthy()
+    expect(await db.images.count()).toBe(3)
   })
 })
 

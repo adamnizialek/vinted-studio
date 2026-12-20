@@ -987,6 +987,8 @@ export async function dissolveDesign(designId: string): Promise<void> {
       const design = await db.designs.get(designId)
       if (!design) return
       const members = await db.products.where('designId').equals(designId).toArray()
+      // Model bez rozmiarów: nie ma komu dać kopii — rozłączenie byłoby cichym usunięciem.
+      if (members.length === 0) return
       for (const m of members) {
         const photoIds: string[] = []
         for (const imgId of design.photoIds) {
