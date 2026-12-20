@@ -470,8 +470,10 @@ export async function importAll(data: any): Promise<void> {
       }
       if (data.settings) {
         const current = await getSettings()
-        // Zachowaj istniejacy klucz API, jesli w imporcie go nie ma.
-        const apiKey = data.settings.geminiApiKey || current.geminiApiKey
+        // Klucz API urządzenia ma pierwszeństwo: cudzy plik kopii nie może po cichu podmienić
+        // klucza (zdjęcia i prompty szłyby przez cudzy projekt Google). Klucz z pliku (stare
+        // kopie go zawierały) bierzemy tylko na urządzeniu bez klucza.
+        const apiKey = current.geminiApiKey || data.settings.geminiApiKey
         const next: AppSettings = {
           ...current,
           ...data.settings,
