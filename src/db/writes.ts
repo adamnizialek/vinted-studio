@@ -26,7 +26,8 @@ interface EntityMap {
   settings: AppSettings
 }
 
-const TABLES: { [K in SyncTable]: Table<EntityMap[K], string> } = {
+/** Typowana mapa nazwa -> tabela Dexie; klucze to dokładnie SYNC_TABLES (pilnuje test). */
+export const SYNC_TABLE_MAP: { [K in SyncTable]: Table<EntityMap[K], string> } = {
   products: db.products,
   designs: db.designs,
   models: db.models,
@@ -38,7 +39,7 @@ const TABLES: { [K in SyncTable]: Table<EntityMap[K], string> } = {
 }
 
 function tableOf<K extends SyncTable>(table: K): Table<EntityMap[K], string> {
-  return TABLES[table]
+  return SYNC_TABLE_MAP[table]
 }
 
 /** Encja zapisywana przez użytkownika — `updatedAt` jest opcjonalne (i tak je nadpiszemy). */
@@ -146,6 +147,24 @@ export async function applyRemoteUpsert<K extends SyncTable>(
     return
   }
   await tableOf(table).put(rec)
+}
+
+// Dane z serwera są nietypowane (`unknown`) — jedyne zawężenie do typu encji odbywa się
+// tutaj, per tabela. Typ mapowany wymusza wpis dla każdej tabeli z SYNC_TABLES.
+const REMOTE_UPSERT: { [K in SyncTable]: (rec: unknown) => Promise<void> } = {
+  products: (rec) => applyRemoteUpsert('products', rec as Product),
+  designs: (rec) => applyRemoteUpsert('designs', rec as Design),
+  models: (rec) => applyRemoteUpsert('models', rec as AiModel),
+  accounts: (rec) => applyRemoteUpsert('accounts', rec as Account),
+  sales: (rec) => applyRemoteUpsert('sales', rec as Sale),
+  expenses: (rec) => applyRemoteUpsert('expenses', rec as Expense),
+  images: (rec) => applyRemoteUpsert('images', rec as ImageRecord),
+  settings: (rec) => applyRemoteUpsert('settings', rec as AppSettings),
+}
+
+/** Zdalny upsert dla tabeli znanej dopiero w runtime (silnik synchronizacji). */
+export function applyRemoteUpsertAny(table: SyncTable, rec: unknown): Promise<void> {
+  return REMOTE_UPSERT[table](rec)
 }
 
 /** Zastosowanie zdalnego usunięcia (tombstone). */

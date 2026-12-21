@@ -1,4 +1,4 @@
-import type { Design, Product } from './types'
+import type { Design, ImageRecord, Product } from './types'
 import { DEFAULT_CONDITION } from '@/lib/constants'
 import { uid } from '@/lib/id'
 import {
@@ -8,7 +8,7 @@ import {
   mergeListings,
 } from '@/lib/listing'
 import { db } from './schema'
-import { putEntity, stageDelete, stageWrite } from './writes'
+import { stageDelete, stageWrite } from './writes'
 import { asDesignMember, mergeDescriptions } from './designMember'
 
 /**
@@ -23,16 +23,16 @@ export async function groupProducts(
 ): Promise<Design> {
   const uniqueIds = [...new Set(productIds)]
   if (uniqueIds.length < 2) throw new Error('Zaznacz co najmniej dwa produkty.')
-  if (!uniqueIds.includes(primaryId)) throw new Error('Produkt glowny musi byc zaznaczony.')
+  if (!uniqueIds.includes(primaryId)) throw new Error('Produkt główny musi być zaznaczony.')
   const now = Date.now()
   const designId = uid()
   return db.transaction('rw', db.products, db.designs, db.images, db.outbox, async () => {
     const loaded = await Promise.all(uniqueIds.map((id) => db.products.get(id)))
     const products = loaded.filter((p): p is Product => !!p && !p.designId)
     if (products.length < 2)
-      throw new Error('Potrzebne co najmniej dwa samodzielne produkty (pozostale sa juz w modelu).')
+      throw new Error('Potrzebne co najmniej dwa samodzielne produkty (pozostałe są już w modelu).')
     const primary = products.find((p) => p.id === primaryId)
-    if (!primary) throw new Error('Nie znaleziono produktu glownego (lub jest juz w modelu).')
+    if (!primary) throw new Error('Nie znaleziono produktu głównego (lub jest już w modelu).')
     const ordered = [primary, ...products.filter((p) => p.id !== primaryId)]
 
     const dedup = (xs: string[]) => [...new Set(xs)]
@@ -65,8 +65,7 @@ export async function groupProducts(
     if (listings.length) design.listings = listings
     await stageWrite('designs', design)
 
-    for (const imgId of [...photoIds, ...generatedPhotoIds]) {
-      const img = await db.images.get(imgId)
+    for (const img of await db.images.bulkGet([...photoIds, ...generatedPhotoIds])) {
       if (!img) continue
       await stageWrite('images', { ...img, designId, productId: undefined, updatedAt: now })
     }
@@ -148,8 +147,8 @@ export async function attachProductsToDesign(
     }
 
     // Przejmij obrazy dotąd należące do dołączanych produktów (obrazy modelu już mają designId).
-    for (const imgId of dedup(incoming.flatMap((p) => [...p.photoIds, ...p.generatedPhotoIds]))) {
-      const img = await db.images.get(imgId)
+    const takenIds = dedup(incoming.flatMap((p) => [...p.photoIds, ...p.generatedPhotoIds]))
+    for (const img of await db.images.bulkGet(takenIds)) {
       if (!img) continue
       await stageWrite('images', { ...img, designId, productId: undefined, updatedAt: now })
     }
@@ -167,12 +166,10 @@ export async function attachProductsToDesign(
 
 /** Klonuje wiersz obrazu na własność produktu (nowy id, ten sam blob). */
 async function cloneImageRow(
-  id: string,
+  img: ImageRecord,
   productId: string | undefined,
   now: number,
-): Promise<string | null> {
-  const img = await db.images.get(id)
-  if (!img) return null
+): Promise<string> {
   const newId = uid()
   await stageWrite('images', { ...img, id: newId, productId, designId: undefined, createdAt: now, updatedAt: now })
   if (img.blob) await db.blob_outbox.put({ id: newId })
@@ -192,17 +189,15 @@ export async function dissolveDesign(designId: string): Promise<void> {
       const design = await db.designs.get(designId)
       if (!design) return
       const members = await db.products.where('designId').equals(designId).toArray()
+      const present = (imgs: (ImageRecord | undefined)[]) =>
+        imgs.filter((i): i is ImageRecord => !!i)
+      const photos = present(await db.images.bulkGet(design.photoIds))
+      const generated = present(await db.images.bulkGet(design.generatedPhotoIds))
       for (const m of members) {
         const photoIds: string[] = []
-        for (const imgId of design.photoIds) {
-          const nid = await cloneImageRow(imgId, m.id, now)
-          if (nid) photoIds.push(nid)
-        }
+        for (const img of photos) photoIds.push(await cloneImageRow(img, m.id, now))
         const generatedPhotoIds: string[] = []
-        for (const imgId of design.generatedPhotoIds) {
-          const nid = await cloneImageRow(imgId, m.id, now)
-          if (nid) generatedPhotoIds.push(nid)
-        }
+        for (const img of generated) generatedPhotoIds.push(await cloneImageRow(img, m.id, now))
         const next: Product = {
           ...m,
           designId: undefined,
@@ -256,8 +251,12 @@ export async function addSizeToDesign(
     createdAt: now,
     updatedAt: now,
   }
-  // Nowa sztuka modelu (albo rozmiaru) wystawionego w całości jest od razu w jego ogłoszeniu.
-  const design = await db.designs.get(designId)
-  Object.assign(product, memberListingPatch(product, design?.listings))
-  return putEntity('products', product)
+  // Odczyt modelu i zapis sztuki w jednej transakcji — ogłoszenia nie zmienią się pomiędzy.
+  return db.transaction('rw', db.designs, db.products, db.outbox, async () => {
+    // Nowa sztuka modelu (albo rozmiaru) wystawionego w całości jest od razu w jego ogłoszeniu.
+    const design = await db.designs.get(designId)
+    Object.assign(product, memberListingPatch(product, design?.listings))
+    await stageWrite('products', product)
+    return product
+  })
 }

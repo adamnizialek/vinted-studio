@@ -23,7 +23,9 @@ export {
   patchEntity,
   deleteEntity,
   applyRemoteUpsert,
+  applyRemoteUpsertAny,
   applyRemoteDelete,
+  SYNC_TABLE_MAP,
 } from './writes'
 export { migrateSettings, getSettings, saveSettings } from './settings'
 export { deleteProductCascade, deleteModelCascade, deleteDesignCascade } from './cascades'

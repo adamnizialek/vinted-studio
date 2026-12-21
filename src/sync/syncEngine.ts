@@ -2,9 +2,15 @@
 // last-write-wins, clear acked outbox entries, advance the cursor — all in one round
 // trip. Depends only on the RemoteClient interface, so it is testable with a fake.
 
-import { applyRemoteDelete, applyRemoteUpsert, db } from '@/db/db'
+import {
+  applyRemoteDelete,
+  applyRemoteUpsertAny,
+  db,
+  SYNC_TABLE_MAP,
+  type OutboxEntry,
+} from '@/db/db'
 import { SYNC_TABLES, lwwAccepts, type SyncTable } from './core'
-import type { PushRow } from './protocol'
+import type { PushRow, SyncResponse } from './protocol'
 import type { RemoteClient } from './remote'
 import { stripForPush } from './serialize'
 
@@ -12,43 +18,45 @@ const CURSOR_KEY = 'cursor'
 const SEEDED_KEY = 'seeded'
 
 /**
- * One-time migration: enqueue every existing local row (and image blob) so the data
- * created before sync was enabled gets pushed to the cloud. Idempotent — guarded by a
- * 'seeded' flag, and re-queuing is harmless (server LWW skips ties).
+ * Every table a sync step may touch: the synced entity tables plus the device-local
+ * queues and the cursor. Used as ONE transaction scope so a step lands all-or-nothing.
+ * Only Dexie calls may be awaited inside it — a fetch would let IndexedDB auto-commit.
  */
-export async function seedOutbox(): Promise<void> {
-  const flag = await db.sync_meta.get(SEEDED_KEY)
-  if (flag?.value) return
-  const fallback = Date.now()
-  for (const table of SYNC_TABLES) {
-    const ids = (await db.table(table).toCollection().primaryKeys()) as string[]
-    for (const id of ids) {
-      const rec = (await db.table(table).get(id)) as { updatedAt?: number } | undefined
-      await db.outbox.put({ table, id, deleted: 0, updatedAt: rec?.updatedAt ?? fallback })
-    }
-  }
-  const imageIds = (await db.images.toCollection().primaryKeys()) as string[]
-  for (const id of imageIds) {
-    const img = await db.images.get(id)
-    if (img?.blob) await db.blob_outbox.put({ id })
-  }
-  await db.sync_meta.put({ key: SEEDED_KEY, value: true })
+function syncScope() {
+  return [...Object.values(SYNC_TABLE_MAP), db.outbox, db.blob_outbox, db.sync_meta]
 }
 
-// applyRemoteUpsert is generic on a literal table; the engine works with the union,
-// so route through a non-generic alias (runtime branches on the table string anyway).
-const upsert = applyRemoteUpsert as unknown as (
-  table: SyncTable,
-  rec: unknown,
-) => Promise<void>
+/**
+ * One-time migration: enqueue every existing local row (and image blob) so the data
+ * created before sync was enabled gets pushed to the cloud. Idempotent — guarded by a
+ * 'seeded' flag, and re-queuing is harmless (server LWW skips ties). Atomic: the flag
+ * is set in the same transaction as the queue rows, so a crash midway re-seeds fully.
+ */
+export async function seedOutbox(): Promise<void> {
+  const fallback = Date.now()
+  await db.transaction('rw', syncScope(), async () => {
+    const flag = await db.sync_meta.get(SEEDED_KEY)
+    if (flag?.value) return
+    for (const table of SYNC_TABLES) {
+      const entries: OutboxEntry[] = []
+      // each() walks a cursor — one row in memory at a time (image rows carry blobs).
+      await db.table(table).each((rec: { id: string; updatedAt?: number }) => {
+        entries.push({ table, id: rec.id, deleted: 0, updatedAt: rec.updatedAt ?? fallback })
+      })
+      await db.outbox.bulkPut(entries)
+    }
+    const withBlob: { id: string }[] = []
+    await db.images.each((img) => {
+      if (img.blob) withBlob.push({ id: img.id })
+    })
+    await db.blob_outbox.bulkPut(withBlob)
+    await db.sync_meta.put({ key: SEEDED_KEY, value: true })
+  })
+}
 
 async function getCursor(): Promise<number> {
   const m = await db.sync_meta.get(CURSOR_KEY)
   return typeof m?.value === 'number' ? m.value : 0
-}
-
-async function setCursor(value: number): Promise<void> {
-  await db.sync_meta.put({ key: CURSOR_KEY, value })
 }
 
 export interface SyncOutcome {
@@ -81,9 +89,17 @@ export async function runSync(remote: RemoteClient): Promise<SyncOutcome> {
     ;(push[e.table] ??= []).push(row)
   }
 
-  // 2) One round trip.
+  // 2) One round trip — the only network call, outside any transaction.
   const res = await remote.postSync({ cursor, push })
 
+  // 3–5) Apply, clear the outbox and advance the cursor atomically: if any step throws,
+  //      nothing lands and the next sync re-pulls from the same cursor.
+  const pulled = await db.transaction('rw', syncScope(), () => commitPull(res, snapshot))
+  return { pushed: snapshot.length, pulled, cursor: res.cursor }
+}
+
+/** Steps 3–5 of runSync. Must run inside the syncScope() transaction. */
+async function commitPull(res: SyncResponse, snapshot: OutboxEntry[]): Promise<number> {
   // 3) Apply pulled rows with client-side LWW (protects unsynced local edits).
   let pulled = 0
   for (const table of SYNC_TABLES) {
@@ -96,7 +112,7 @@ export async function runSync(remote: RemoteClient): Promise<SyncOutcome> {
         await applyRemoteDelete(table, r.id)
         await db.blob_outbox.delete(r.id)
       } else {
-        await upsert(table, { ...(r.data as object), id: r.id, updatedAt: r.updatedAt })
+        await applyRemoteUpsertAny(table, { ...(r.data as object), id: r.id, updatedAt: r.updatedAt })
       }
       pulled++
     }
@@ -111,7 +127,7 @@ export async function runSync(remote: RemoteClient): Promise<SyncOutcome> {
     }
   }
 
-  // 5) Advance the cursor only after everything applied successfully.
-  await setCursor(res.cursor)
-  return { pushed: snapshot.length, pulled, cursor: res.cursor }
+  // 5) Advance the cursor — committed together with everything above.
+  await db.sync_meta.put({ key: CURSOR_KEY, value: res.cursor })
+  return pulled
 }
