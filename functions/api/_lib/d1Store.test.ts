@@ -8,7 +8,7 @@ import { describe, it, expect, beforeEach } from 'vitest'
 import { DatabaseSync } from 'node:sqlite'
 import { readFileSync, readdirSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { D1Store } from './d1Store'
+import { D1Store, isMissingTableError } from './d1Store'
 import { DEFAULT_SPACE, spaceIdForToken } from './space'
 import { processSync } from '../../../src/sync/protocol'
 
@@ -157,5 +157,63 @@ describe('D1Store — izolacja przestrzeni', () => {
     const a = await spaceIdForToken('token-kolegi')
     const b = await spaceIdForToken('token-kogos-innego')
     expect(new Set([a, b, DEFAULT_SPACE]).size).toBe(3)
+  })
+})
+
+describe('D1Store — błędy zapytań', () => {
+  /** D1 nad SQLite, w którym zapytania dotykające `table` padają błędem `message`. */
+  function failingOn(db: DatabaseSync, table: string, message: string): D1Database {
+    const real = d1(db)
+    const boom = () => {
+      throw new Error(message)
+    }
+    return {
+      prepare: (sql: string) => {
+        if (!new RegExp(`FROM ${table}\\b`).test(sql)) return real.prepare(sql)
+        const stmt = { bind: () => stmt, first: boom, all: boom, run: boom, __exec: boom }
+        return stmt as unknown as D1PreparedStatement
+      },
+      batch: real.batch,
+    } as unknown as D1Database
+  }
+
+  it('pomija tabelę, której jeszcze nie ma (okno wdrożenia przed migracją)', async () => {
+    const db = freshDb()
+    const store = new D1Store(d1(db), fakeBucket().bucket, DEFAULT_SPACE)
+    await processSync(store, push('prod-1', 'A', 1000), 5_000)
+    db.exec('DROP TABLE expenses')
+
+    expect(await store.maxStamp()).toBe(5_000)
+    const pulled = await store.rowsSince(0)
+    expect(Object.keys(pulled)).toEqual(['products'])
+  })
+
+  it('nie połyka innych błędów niż brak tabeli', async () => {
+    const db = freshDb()
+    const store = new D1Store(
+      failingOn(db, 'sales', 'D1_ERROR: Network connection lost.'),
+      fakeBucket().bucket,
+      DEFAULT_SPACE,
+    )
+    await expect(store.maxStamp()).rejects.toThrow(/Network connection lost/)
+    await expect(store.rowsSince(0)).rejects.toThrow(/Network connection lost/)
+  })
+
+  it('nie ukrywa zepsutego wiersza jako „brak danych"', async () => {
+    const db = freshDb()
+    db.prepare(
+      `INSERT INTO products (id, space, sync_stamp, content_updated_at, deleted, data)
+       VALUES ('p', '', 1, 1, 0, 'to nie jest JSON')`,
+    ).run()
+    const store = new D1Store(d1(db), fakeBucket().bucket, DEFAULT_SPACE)
+    await expect(store.rowsSince(0)).rejects.toThrow(SyntaxError)
+  })
+
+  it('isMissingTableError rozpoznaje wyłącznie brak tabeli', () => {
+    expect(isMissingTableError(new Error('D1_ERROR: no such table: expenses: SQLITE_ERROR'))).toBe(true)
+    expect(isMissingTableError(new Error('No Such Table: designs'))).toBe(true)
+    expect(isMissingTableError(new Error('D1_ERROR: Network connection lost.'))).toBe(false)
+    expect(isMissingTableError(new SyntaxError('Unexpected token'))).toBe(false)
+    expect(isMissingTableError('no such table: x')).toBe(true)
   })
 })

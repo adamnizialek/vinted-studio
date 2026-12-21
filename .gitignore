@@ -12,3 +12,6 @@ coverage
 *.tsbuildinfo
 .wrangler
 .dev.vars
+
+# Local screenshot scratch (Playwright/Edge profile, before/after shots) — never project files
+.shots

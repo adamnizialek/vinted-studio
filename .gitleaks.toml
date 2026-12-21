@@ -1,0 +1,10 @@
+# Default gitleaks rules, plus one path allowlist.
+# .shots holds local screenshot runs (incl. a headless Edge profile whose bundled
+# extension manifests trip generic-api-key). It is gitignored and never part of the
+# project, but tool checkpoint refs (refs/t3/...) can snapshot it from a worktree.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "local screenshot scratch folder, gitignored"
+paths = ['''^\.shots/''']
