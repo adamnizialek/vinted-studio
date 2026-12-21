@@ -157,13 +157,11 @@ export async function importAll(data: unknown): Promise<void> {
         // Klucz API urządzenia ma pierwszeństwo: cudzy plik kopii nie może po cichu podmienić
         // klucza (zdjęcia i prompty szłyby przez cudzy projekt Google). Klucz z pliku (stare
         // kopie go zawierały) bierzemy tylko na urządzeniu bez klucza.
-        const apiKey = current.geminiApiKey || data.settings.geminiApiKey
+        const apiKey = current.geminiApiKey || data.settings.geminiApiKey || ''
         const next: AppSettings = {
           ...current,
           ...data.settings,
-          // `as string`: gdy urządzenie nie ma klucza, a plik nie niesie pola, zapisujemy
-          // `undefined` — tak jak przed typowaniem `BackupFile` (zachowanie bez zmian).
-          geminiApiKey: apiKey as string,
+          geminiApiKey: apiKey,
           id: 'app',
           updatedAt: Date.now(),
         }
