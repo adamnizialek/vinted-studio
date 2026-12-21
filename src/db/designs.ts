@@ -8,14 +8,14 @@ import {
   mergeListings,
 } from '@/lib/listing'
 import { db } from './schema'
-import { putEntity } from './writes'
+import { putEntity, stageDelete, stageWrite } from './writes'
 import { asDesignMember, mergeDescriptions } from './designMember'
 
 /**
- * Laczy >=2 SAMODZIELNE produkty w nowy model. `primaryId` zasiewa tozsamosc;
- * zdjecia/opisy/tagi WSZYSTKICH czlonkow sa scalane do modelu (dedup po id,
- * kolejnosc: primary pierwszy), co najwyzej jeden opis `active`. Kazdy czlonek:
- * designId = model.id, pola wspolne wyczyszczone; obrazy dostaja designId.
+ * Łączy >=2 SAMODZIELNE produkty w nowy model. `primaryId` zasiewa tożsamość;
+ * zdjęcia/opisy/tagi WSZYSTKICH członków są scalane do modelu (dedup po id,
+ * kolejność: primary pierwszy), co najwyżej jeden opis `active`. Każdy członek:
+ * designId = model.id, pola wspólne wyczyszczone; obrazy dostają designId.
  */
 export async function groupProducts(
   productIds: string[],
@@ -63,14 +63,12 @@ export async function groupProducts(
     // Wystawione przedmioty wnoszą swoje ogłoszenia do modelu (z prawdziwymi datami).
     const listings = listingsFromProducts(products)
     if (listings.length) design.listings = listings
-    await db.designs.put(design)
-    await db.outbox.put({ table: 'designs', id: designId, deleted: 0, updatedAt: now })
+    await stageWrite('designs', design)
 
     for (const imgId of [...photoIds, ...generatedPhotoIds]) {
       const img = await db.images.get(imgId)
       if (!img) continue
-      await db.images.put({ ...img, designId, productId: undefined, updatedAt: now })
-      await db.outbox.put({ table: 'images', id: imgId, deleted: 0, updatedAt: now })
+      await stageWrite('images', { ...img, designId, productId: undefined, updatedAt: now })
     }
 
     for (const p of ordered) {
@@ -78,21 +76,20 @@ export async function groupProducts(
       // Sztuka idzie za swoimi ogłoszeniami; bez nich model nie zdejmuje jej z Vinted.
       if (listingsFor(design.listings, next).length)
         Object.assign(next, memberListingPatch(next, design.listings))
-      await db.products.put(next)
-      await db.outbox.put({ table: 'products', id: p.id, deleted: 0, updatedAt: now })
+      await stageWrite('products', next)
     }
     return design
   })
 }
 
 /**
- * Dodaje istniejace, SAMODZIELNE produkty do JUZ istniejacego modelu. Odpowiednik
- * `groupProducts`, ale celem jest gotowy Design — nie tworzy nowego. Zdjecia/opisy/
- * tagi dolaczanych produktow sa scalane do modelu (dedup po id; tresc modelu jest
- * pierwsza i kanoniczna, zachowany dokladnie jeden `active`). Kazdy dolaczony produkt:
- * designId = model.id, pola wspolne wyczyszczone, jego obrazy przejmuje model; pola
- * per-size (rozmiar, cena, stan, konto…) zostaja. Produkty juz bedace w jakims modelu
- * sa pomijane (np. wybrany przez pomylke inny model).
+ * Dodaje istniejące, SAMODZIELNE produkty do JUŻ istniejącego modelu. Odpowiednik
+ * `groupProducts`, ale celem jest gotowy Design — nie tworzy nowego. Zdjęcia/opisy/
+ * tagi dołączanych produktów są scalane do modelu (dedup po id; treść modelu jest
+ * pierwsza i kanoniczna, zachowany dokładnie jeden `active`). Każdy dołączony produkt:
+ * designId = model.id, pola wspólne wyczyszczone, jego obrazy przejmuje model; pola
+ * per-size (rozmiar, cena, stan, konto…) zostają. Produkty już będące w jakimś modelu
+ * są pomijane (np. wybrany przez pomyłkę inny model).
  */
 export async function attachProductsToDesign(
   designId: string,
@@ -116,7 +113,7 @@ export async function attachProductsToDesign(
     ])
     const tags = dedup([...design.tags, ...incoming.flatMap((p) => p.tags)])
 
-    // Zachowaj aktywny opis modelu; gdy model go nie mial — pierwszy scalony.
+    // Zachowaj aktywny opis modelu; gdy model go nie miał — pierwszy scalony.
     const keepActiveId = design.descriptions.find((d) => d.active)?.id
     const descriptions = mergeDescriptions(
       [...design.descriptions, ...incoming.flatMap((p) => p.descriptions)],
@@ -139,25 +136,22 @@ export async function attachProductsToDesign(
       ...(listings.length || design.listings ? { listings } : {}),
       updatedAt: now,
     }
-    await db.designs.put(updated)
+    await stageWrite('designs', updated)
     // Dotychczasowe sztuki idą za ogłoszeniami (np. gdy dołączony przedmiot wniósł konto).
     if (listings.length) {
       for (const m of members) {
         if (!listingsFor(listings, m).length) continue
         const patch = memberListingPatch(m, listings)
         if (!patch) continue
-        await db.products.put({ ...m, ...patch, updatedAt: now })
-        await db.outbox.put({ table: 'products', id: m.id, deleted: 0, updatedAt: now })
+        await stageWrite('products', { ...m, ...patch, updatedAt: now })
       }
     }
-    await db.outbox.put({ table: 'designs', id: designId, deleted: 0, updatedAt: now })
 
-    // Przejmij obrazy dotad nalezace do dolaczanych produktow (obrazy modelu juz maja designId).
+    // Przejmij obrazy dotąd należące do dołączanych produktów (obrazy modelu już mają designId).
     for (const imgId of dedup(incoming.flatMap((p) => [...p.photoIds, ...p.generatedPhotoIds]))) {
       const img = await db.images.get(imgId)
       if (!img) continue
-      await db.images.put({ ...img, designId, productId: undefined, updatedAt: now })
-      await db.outbox.put({ table: 'images', id: imgId, deleted: 0, updatedAt: now })
+      await stageWrite('images', { ...img, designId, productId: undefined, updatedAt: now })
     }
 
     for (const p of incoming) {
@@ -165,14 +159,13 @@ export async function attachProductsToDesign(
       // Sztuka idzie za swoimi ogłoszeniami; bez nich model nie zdejmuje jej z Vinted.
       if (listingsFor(listings, next).length)
         Object.assign(next, memberListingPatch(next, listings))
-      await db.products.put(next)
-      await db.outbox.put({ table: 'products', id: p.id, deleted: 0, updatedAt: now })
+      await stageWrite('products', next)
     }
     return updated
   })
 }
 
-/** Klonuje wiersz obrazu na wlasnosc produktu (nowy id, ten sam blob). */
+/** Klonuje wiersz obrazu na własność produktu (nowy id, ten sam blob). */
 async function cloneImageRow(
   id: string,
   productId: string | undefined,
@@ -181,16 +174,15 @@ async function cloneImageRow(
   const img = await db.images.get(id)
   if (!img) return null
   const newId = uid()
-  await db.images.put({ ...img, id: newId, productId, designId: undefined, createdAt: now, updatedAt: now })
-  await db.outbox.put({ table: 'images', id: newId, deleted: 0, updatedAt: now })
+  await stageWrite('images', { ...img, id: newId, productId, designId: undefined, createdAt: now, updatedAt: now })
   if (img.blob) await db.blob_outbox.put({ id: newId })
   return newId
 }
 
 /**
- * Rozlacza CALY model: kazdy czlonek dostaje KOPIE tozsamosci, KOPIE obrazow
- * (klon bloba -> nowy ImageRecord) i kopie opisow; nastepnie model i jego
- * wspoldzielone obrazy sa usuwane. Bezstratne (poza obrazami tylko w R2).
+ * Rozłącza CAŁY model: każdy członek dostaje KOPIĘ tożsamości, KOPIE obrazów
+ * (klon bloba -> nowy ImageRecord) i kopie opisów; następnie model i jego
+ * współdzielone obrazy są usuwane. Bezstratne (poza obrazami tylko w R2).
  */
 export async function dissolveDesign(designId: string): Promise<void> {
   const now = Date.now()
@@ -227,21 +219,18 @@ export async function dissolveDesign(designId: string): Promise<void> {
           descriptions: design.descriptions.map((d) => ({ ...d })),
           updatedAt: now,
         }
-        await db.products.put(next)
-        await db.outbox.put({ table: 'products', id: m.id, deleted: 0, updatedAt: now })
+        await stageWrite('products', next)
       }
       for (const imgId of [...design.photoIds, ...design.generatedPhotoIds]) {
-        await db.images.delete(imgId)
-        await db.outbox.put({ table: 'images', id: imgId, deleted: 1, updatedAt: now })
+        await stageDelete('images', imgId, now)
         await db.blob_outbox.delete(imgId)
       }
-      await db.designs.delete(designId)
-      await db.outbox.put({ table: 'designs', id: designId, deleted: 1, updatedAt: now })
+      await stageDelete('designs', designId, now)
     },
   )
 }
 
-/** Dodaje nowy, pusty rozmiar do modelu (odgornie). Pola per-size z `seed`. */
+/** Dodaje nowy, pusty rozmiar do modelu (odgórnie). Pola per-size z `seed`. */
 export async function addSizeToDesign(
   designId: string,
   seed: Partial<Product> = {},

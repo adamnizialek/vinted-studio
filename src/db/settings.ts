@@ -8,15 +8,15 @@ import { putEntity } from './writes'
 // ---------------------------------------------------------------------------
 
 /**
- * Migracje ustawien miedzy wersjami schematu. Czysta funkcja (idempotentna) —
- * wynik jest stabilny przy ponownym wywolaniu i nie zalezy od IndexedDB.
+ * Migracje ustawień między wersjami schematu. Czysta funkcja (idempotentna) —
+ * wynik jest stabilny przy ponownym wywołaniu i nie zależy od IndexedDB.
  */
 export function migrateSettings(row: AppSettings): AppSettings {
   let next = row
   if ((next.schemaVersion ?? 1) < 2) {
-    // v2: domyslny model obrazow -> gemini-3.1-flash-image @ 2K (wyzsza rozdzielczosc
-    // dla Vinted). Migrujemy tylko uzytkownikow ze starego domyslnego 2.5-flash-image,
-    // by nie nadpisac swiadomego wyboru innego modelu.
+    // v2: domyślny model obrazów -> gemini-3.1-flash-image @ 2K (wyższa rozdzielczość
+    // dla Vinted). Migrujemy tylko użytkowników ze starego domyślnego 2.5-flash-image,
+    // by nie nadpisać świadomego wyboru innego modelu.
     next = {
       ...next,
       imageModel:
@@ -30,7 +30,7 @@ export function migrateSettings(row: AppSettings): AppSettings {
   return next
 }
 
-/** Odczyt ustawien z domyslnymi wartosciami (uzupelnia brakujace pola + migracje). */
+/** Odczyt ustawień z domyślnymi wartościami (uzupełnia brakujące pola + migracje). */
 export async function getSettings(): Promise<AppSettings> {
   const row = await db.settings.get('app')
   return migrateSettings({ ...DEFAULT_SETTINGS, ...(row ?? {}), id: 'app' })

@@ -13,7 +13,7 @@ import { type SyncTable } from '@/sync/core'
 import { db } from './schema'
 
 // ---------------------------------------------------------------------------
-// Mapowanie nazwa tabeli -> typ encji. Wszystkie encje maja `id` i `updatedAt`.
+// Mapowanie nazwa tabeli -> typ encji. Wszystkie encje mają `id` i `updatedAt`.
 // ---------------------------------------------------------------------------
 interface EntityMap {
   products: Product
@@ -26,34 +26,75 @@ interface EntityMap {
   settings: AppSettings
 }
 
-function tableOf<K extends SyncTable>(table: K): Table<EntityMap[K], string> {
-  return db.table(table) as unknown as Table<EntityMap[K], string>
+const TABLES: { [K in SyncTable]: Table<EntityMap[K], string> } = {
+  products: db.products,
+  designs: db.designs,
+  models: db.models,
+  accounts: db.accounts,
+  sales: db.sales,
+  expenses: db.expenses,
+  images: db.images,
+  settings: db.settings,
 }
 
-/** Encja zapisywana przez uzytkownika — `updatedAt` jest opcjonalne (i tak je nadpiszemy). */
+function tableOf<K extends SyncTable>(table: K): Table<EntityMap[K], string> {
+  return TABLES[table]
+}
+
+/** Encja zapisywana przez użytkownika — `updatedAt` jest opcjonalne (i tak je nadpiszemy). */
 type Writable<T> = Omit<T, 'updatedAt'> & { updatedAt?: number }
 
 // ---------------------------------------------------------------------------
-// Zapisy uzytkownika — bumpuja `updatedAt` i ZAWSZE dodaja wpis do outboxu.
-// (sciezka synchronizacji uzywa applyRemote*, ktora outboxu NIE rusza.)
+// Etapowanie zapisu W OTWARTEJ transakcji wywołującego: wiersz + jego wpis w outboxie
+// zawsze razem. Transakcja wywołującego musi obejmować daną tabelę i `db.outbox`.
+// Wpis outboxu niesie `updatedAt` zapisywanego wiersza (wywołujący go ostemplował).
 // ---------------------------------------------------------------------------
 
-/** Zapis/aktualizacja calej encji przez uzytkownika. */
+/** Upsert wiersza + wpis outboxu (deleted: 0, updatedAt = rec.updatedAt). */
+export async function stageWrite<K extends SyncTable>(
+  table: K,
+  rec: EntityMap[K],
+): Promise<void> {
+  await tableOf(table).put(rec)
+  await db.outbox.put({ table, id: rec.id, deleted: 0, updatedAt: rec.updatedAt })
+}
+
+/** Wstawienie NOWYCH wierszy (bulkAdd — duplikat klucza to błąd) + ich wpisy outboxu. */
+export async function stageBulkAdd<K extends SyncTable>(
+  table: K,
+  recs: EntityMap[K][],
+): Promise<void> {
+  await tableOf(table).bulkAdd(recs)
+  await db.outbox.bulkPut(
+    recs.map((r) => ({ table, id: r.id, deleted: 0 as const, updatedAt: r.updatedAt })),
+  )
+}
+
+/** Usunięcie wiersza + tombstone w outboxie (deleted: 1, updatedAt = now). */
+export async function stageDelete(table: SyncTable, id: string, now: number): Promise<void> {
+  await tableOf(table).delete(id)
+  await db.outbox.put({ table, id, deleted: 1, updatedAt: now })
+}
+
+// ---------------------------------------------------------------------------
+// Zapisy użytkownika — bumpują `updatedAt` i ZAWSZE dodają wpis do outboxu.
+// (ścieżka synchronizacji używa applyRemote*, która outboxu NIE rusza.)
+// ---------------------------------------------------------------------------
+
+/** Zapis/aktualizacja całej encji przez użytkownika. */
 export async function putEntity<K extends SyncTable>(
   table: K,
   rec: Writable<EntityMap[K]>,
 ): Promise<EntityMap[K]> {
   const now = Date.now()
   const stamped = { ...rec, updatedAt: now } as EntityMap[K]
-  const id = (stamped as { id: string }).id
   await db.transaction('rw', tableOf(table), db.outbox, async () => {
-    await tableOf(table).put(stamped)
-    await db.outbox.put({ table, id, deleted: 0, updatedAt: now })
+    await stageWrite(table, stamped)
   })
   return stamped
 }
 
-/** Czesciowa aktualizacja istniejacej encji (scala zmiany). */
+/** Częściowa aktualizacja istniejącej encji (scala zmiany). */
 export async function patchEntity<K extends SyncTable>(
   table: K,
   id: string,
@@ -64,23 +105,21 @@ export async function patchEntity<K extends SyncTable>(
     const existing = await tableOf(table).get(id)
     if (!existing) return
     const next = { ...existing, ...changes, updatedAt: now } as EntityMap[K]
-    await tableOf(table).put(next)
-    await db.outbox.put({ table, id, deleted: 0, updatedAt: now })
+    await stageWrite(table, next)
   })
 }
 
-/** Usuniecie przez uzytkownika — kasuje wiersz lokalnie i kolejkuje tombstone. */
+/** Usunięcie przez użytkownika — kasuje wiersz lokalnie i kolejkuje tombstone. */
 export async function deleteEntity(table: SyncTable, id: string): Promise<void> {
   const now = Date.now()
   await db.transaction('rw', tableOf(table), db.outbox, async () => {
-    await tableOf(table).delete(id)
-    await db.outbox.put({ table, id, deleted: 1, updatedAt: now })
+    await stageDelete(table, id, now)
   })
 }
 
 // ---------------------------------------------------------------------------
-// Sciezka synchronizacji — zapis danych przyslanych ze zdalnego zrodla.
-// NIE dodaje wpisow do outboxu (inaczej powstalaby petla pull->push).
+// Ścieżka synchronizacji — zapis danych przysłanych ze zdalnego źródła.
+// NIE dodaje wpisów do outboxu (inaczej powstałaby pętla pull->push).
 // ---------------------------------------------------------------------------
 
 /** Zastosowanie zdalnego upsertu. Zachowuje lokalny blob obrazu i klucz API. */
@@ -109,7 +148,7 @@ export async function applyRemoteUpsert<K extends SyncTable>(
   await tableOf(table).put(rec)
 }
 
-/** Zastosowanie zdalnego usuniecia (tombstone). */
+/** Zastosowanie zdalnego usunięcia (tombstone). */
 export async function applyRemoteDelete(table: SyncTable, id: string): Promise<void> {
   await tableOf(table).delete(id)
 }

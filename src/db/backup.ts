@@ -12,12 +12,13 @@ import type {
 import { type SyncTable } from '@/sync/core'
 import { db, SCHEMA_VERSION } from './schema'
 import { getSettings } from './settings'
+import { stageDelete } from './writes'
 
 // ---------------------------------------------------------------------------
 // Eksport / import / czyszczenie
 // ---------------------------------------------------------------------------
 
-/** Pelny eksport bazy do obiektu JSON (obrazy jako data URL). */
+/** Pełny eksport bazy do obiektu JSON (obrazy jako data URL). */
 export async function exportAll() {
   const [products, designs, models, accounts, sales, expenses, settings, images] = await Promise.all([
     db.products.toArray(),
@@ -30,7 +31,7 @@ export async function exportAll() {
     db.images.toArray(),
   ])
 
-  // Konwersja blobow na data URL, by JSON byl samowystarczalny.
+  // Konwersja blobów na data URL, by JSON był samowystarczalny.
   const imagesSerialized = await Promise.all(
     images.map(async (img) => ({
       ...img,
@@ -178,8 +179,8 @@ export async function importAll(data: unknown): Promise<void> {
 }
 
 /**
- * Czysci wszystkie dane (bez ustawien) i propaguje usuniecie przez tombstone'y,
- * tak by "wyczysc wszystko" objelo rowniez chmure i pozostale urzadzenia.
+ * Czyści wszystkie dane (bez ustawień) i propaguje usunięcie przez tombstone'y,
+ * tak by "wyczyść wszystko" objęło również chmurę i pozostałe urządzenia.
  */
 export async function clearAllData(): Promise<void> {
   const now = Date.now()
@@ -234,20 +235,13 @@ export async function clearImportedData(): Promise<{ sales: number; expenses: nu
     const expenses = await db.expenses.filter((e) => e.importKey != null).toArray()
     const products = await db.products.filter(isImportedProduct).toArray()
 
-    const wipe = async (
-      table: SyncTable,
-      tbl: Table<{ id: string }, string>,
-      rows: { id: string }[],
-    ) => {
-      for (const r of rows) {
-        await tbl.delete(r.id)
-        await db.outbox.put({ table, id: r.id, deleted: 1, updatedAt: now })
-      }
+    const wipe = async (table: SyncTable, rows: { id: string }[]) => {
+      for (const r of rows) await stageDelete(table, r.id, now)
     }
 
-    await wipe('sales', db.sales as Table<{ id: string }, string>, sales)
-    await wipe('expenses', db.expenses as Table<{ id: string }, string>, expenses)
-    await wipe('products', db.products as Table<{ id: string }, string>, products)
+    await wipe('sales', sales)
+    await wipe('expenses', expenses)
+    await wipe('products', products)
 
     return { sales: sales.length, expenses: expenses.length, products: products.length }
   })

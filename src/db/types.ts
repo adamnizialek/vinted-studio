@@ -1,21 +1,21 @@
 // Centralne typy domenowe aplikacji Vinted Studio.
-// Wszystkie obrazy (zdjecia produktow, modelki, wygenerowane) trzymamy jako
-// osobne rekordy Blob w tabeli `images` i odwolujemy sie do nich po `id`,
-// dzieki czemu obiekty produktow/modelek pozostaja lekkie.
+// Wszystkie obrazy (zdjęcia produktów, modelki, wygenerowane) trzymamy jako
+// osobne rekordy Blob w tabeli `images` i odwołujemy się do nich po `id`,
+// dzięki czemu obiekty produktów/modelek pozostają lekkie.
 
 export type ID = string
 
-/** Stan przedmiotu w obiegu sprzedazowym. */
+/** Stan przedmiotu w obiegu sprzedażowym. */
 export type ProductStatus =
   | 'draft' // szkic / w opracowaniu (starszy — nowe przedmioty startują w magazynie)
   | 'incoming' // zamówione, jeszcze nie dotarło do magazynu
   | 'in_stock' // w magazynie, gotowe
   | 'listed' // wystawione na Vinted
-  | 'reserved' // zarezerwowane przez kupujacego
+  | 'reserved' // zarezerwowane przez kupującego
   | 'sold' // sprzedane
-  | 'archived' // wycofane / niedostepne
+  | 'archived' // wycofane / niedostępne
 
-/** Stan zgodny ze slownikiem Vinted. */
+/** Stan zgodny ze słownikiem Vinted. */
 export type Condition =
   | 'nowy_z_metka'
   | 'nowy_bez_metki'
@@ -23,11 +23,11 @@ export type Condition =
   | 'dobry'
   | 'zadowalajacy'
 
-/** Rodzaj obrazu — uzywany do filtrowania galerii. */
+/** Rodzaj obrazu — używany do filtrowania galerii. */
 export type ImageKind = 'product' | 'generated' | 'model' | 'reference'
 
 /**
- * Rozdzielczosc wyjsciowa generowanego obrazu. Obslugiwana natywnie tylko przez
+ * Rozdzielczość wyjściowa generowanego obrazu. Obsługiwana natywnie tylko przez
  * rodzine Gemini 3 image (imageConfig.imageSize); litery "K" muszą być wielkie.
  * 1K ≈ 1024px (~1MP), 2K ≈ 2048px (~4MP), 4K ≈ 4096px (~16MP).
  */
@@ -36,25 +36,25 @@ export type ImageResolution = '1K' | '2K' | '4K'
 export interface ImageRecord {
   id: ID
   /**
-   * Pelny obraz. Opcjonalny: rekord moze istniec lokalnie bez bloba, gdy metadane
-   * przyszly z synchronizacji z innego urzadzenia — blob doczytujemy leniwie z R2.
+   * Pełny obraz. Opcjonalny: rekord może istnieć lokalnie bez bloba, gdy metadane
+   * przyszły z synchronizacji z innego urządzenia — blob doczytujemy leniwie z R2.
    */
   blob?: Blob
   mime: string
   width: number
   height: number
-  /** Mala miniatura (data URL) do szybkiego renderu list bez ladowania pelnego bloba. */
+  /** Mała miniatura (data URL) do szybkiego renderu list bez ładowania pełnego bloba. */
   thumb: string
   kind: ImageKind
-  /** Powiazanie pomocnicze (opcjonalne) dla porzadkow/kaskad. */
+  /** Powiązanie pomocnicze (opcjonalne) dla porządków/kaskad. */
   productId?: ID
   modelId?: ID
-  /** Backref dla porzadkow/kaskad, gdy obraz nalezy do modelu (wspoldzielony). */
+  /** Backref dla porządków/kaskad, gdy obraz należy do modelu (współdzielony). */
   designId?: ID
   /** Metadane generacji (gdy kind === 'generated'). */
   meta?: GeneratedImageMeta
   createdAt: number
-  /** Czas ostatniej zmiany (ms) — klucz porownania last-write-wins przy synchronizacji. */
+  /** Czas ostatniej zmiany (ms) — klucz porównania last-write-wins przy synchronizacji. */
   updatedAt: number
 }
 
@@ -62,22 +62,22 @@ export interface GeneratedImageMeta {
   modelId?: ID
   prompt: string
   imageModel: string
-  /** id zdjec wejsciowych (produkt + ew. dodatkowe). */
+  /** id zdjęć wejściowych (produkt + ew. dodatkowe). */
   sourceImageIds: ID[]
-  /** id zdjecia-zrodla edycji (gdy ten obraz powstal przez "Edytuj z AI"). */
+  /** id zdjęcia-źródła edycji (gdy ten obraz powstał przez "Edytuj z AI"). */
   editedFromId?: ID
-  /** Instrukcja edycji wpisana przez uzytkownika (prowenancja/audyt). */
+  /** Instrukcja edycji wpisana przez użytkownika (prowenancja/audyt). */
   editInstruction?: string
 }
 
-/** Konto sprzedazowe (np. dwie osoby / dwa profile Vinted). */
+/** Konto sprzedażowe (np. dwie osoby / dwa profile Vinted). */
 export interface Account {
   id: ID
   name: string
   vintedUsername?: string
   /** Kolor akcentu w UI (hex). */
   color: string
-  /** Domyslna prowizja/oplata platnosci kupujacego — pomocniczo w kalkulacjach. */
+  /** Domyślna prowizja/opłata płatności kupującego — pomocniczo w kalkulacjach. */
   notes?: string
   /** Kiedy Vinted zablokował konto (ms). Zostaje dla historii sprzedaży, ale nie jest
    *  już proponowane do wystawiania (patrz lib/accounts). */
@@ -90,17 +90,17 @@ export interface Account {
   updatedAt: number
 }
 
-/** Zapisana modelka AI — zestaw zdjec referencyjnych zapewniajacych spojnosc postaci. */
+/** Zapisana modelka AI — zestaw zdjęć referencyjnych zapewniających spójność postaci. */
 export interface AiModel {
   id: ID
   name: string
-  /** Krotki opis wygladu — wstrzykiwany do promptu dla spojnosci. */
+  /** Krótki opis wyglądu — wstrzykiwany do promptu dla spójności. */
   appearance?: string
-  /** id zdjec referencyjnych (kind: 'reference' lub 'model'). */
+  /** id zdjęć referencyjnych (kind: 'reference' lub 'model'). */
   referenceImageIds: ID[]
-  /** id zdjecia okladkowego (jedno z referencyjnych). */
+  /** id zdjęcia okładkowego (jedno z referencyjnych). */
   coverImageId?: ID
-  /** Dodatkowe wskazowki do promptu (poza, oswietlenie, tlo). */
+  /** Dodatkowe wskazówki do promptu (poza, oświetlenie, tło). */
   promptNotes?: string
   createdAt: number
   updatedAt: number
@@ -163,16 +163,16 @@ export interface ListingDraft {
   updatedAt: number
 }
 
-/** Wymiary produktu (cm) — kupujacy na Vinted czesto o nie pytaja. */
+/** Wymiary produktu (cm) — kupujący na Vinted często o nie pytają. */
 export interface Measurements {
-  chest?: number // szerokosc w klatce / w pasie (plasko)
-  length?: number // dlugosc
-  sleeve?: number // dlugosc rekawa
+  chest?: number // szerokość w klatce / w pasie (płasko)
+  length?: number // długość
+  sleeve?: number // długość rękawa
   waist?: number
   hips?: number
-  inseam?: number // dlugosc nogawki wewn.
+  inseam?: number // długość nogawki wewn.
   shoulders?: number
-  footLength?: number // dlugosc wkladki (buty)
+  footLength?: number // długość wkładki (buty)
   custom?: string // dowolny dodatkowy opis
 }
 
@@ -188,41 +188,41 @@ export interface Product {
   /** Nieedytowalne (bez pola w formularzu) — czytaj DEFAULT_CONDITION; zostaje dla zgodności synchronizacji. */
   condition: Condition
   measurements?: Measurements
-  /** Cena zakupu (koszt) — do liczenia marzy. */
+  /** Cena zakupu (koszt) — do liczenia marży. */
   purchasePrice?: number
-  /** Cena detaliczna (nowa, sklepowa) — baza kalkulatora wyceny; trwala, by przetrwac
-   *  nawigacje i zasilic w przyszlosci podpowiedzi cenowe / SEO / opisy. */
+  /** Cena detaliczna (nowa, sklepowa) — baza kalkulatora wyceny; trwała, by przetrwać
+   *  nawigację i zasilić w przyszłości podpowiedzi cenowe / SEO / opisy. */
   retailPrice?: number
   /** Cena wystawienia / oczekiwana. */
   listingPrice?: number
   currency: string
   quantity: number
   status: ProductStatus
-  /** Konto, do ktorego przypisany jest przedmiot (opcjonalne). */
+  /** Konto, do którego przypisany jest przedmiot (opcjonalne). */
   accountId?: ID
-  /** Gdy ustawione: produkt jest rozmiarem nalezacym do modelu; pola wspolne
-   *  (nazwa, marka, zdjecia, opisy) czyta z Design, a wlasne sa wyczyszczone. */
+  /** Gdy ustawione: produkt jest rozmiarem należącym do modelu; pola wspólne
+   *  (nazwa, marka, zdjęcia, opisy) czyta z Design, a własne są wyczyszczone. */
   designId?: ID
-  /** Oryginalne zdjecia produktu. */
+  /** Oryginalne zdjęcia produktu. */
   photoIds: ID[]
-  /** Zdjecia wygenerowane na modelce AI. */
+  /** Zdjęcia wygenerowane na modelce AI. */
   generatedPhotoIds: ID[]
   descriptions: SavedDescription[]
-  /** Niezapisane propozycje opisow (per styl) — trwale, by nie ginely przy zmianie
-   *  zakladki / nawigacji. Zapisanie przenosi je do `descriptions`. */
+  /** Niezapisane propozycje opisów (per styl) — trwałe, by nie ginęły przy zmianie
+   *  zakładki / nawigacji. Zapisanie przenosi je do `descriptions`. */
   descriptionCandidates?: DescriptionCandidate[]
   tags: string[]
   notes?: string
-  /** Zdjecie-okladka (id z photoIds/generatedPhotoIds). Brak => pierwsze zdjecie. */
+  /** Zdjęcie-okładka (id z photoIds/generatedPhotoIds). Brak => pierwsze zdjęcie. */
   coverImageId?: ID
-  /** Adres URL ogloszenia na Vinted (po wystawieniu). */
+  /** Adres URL ogłoszenia na Vinted (po wystawieniu). */
   listingUrl?: string
   createdAt: number
   updatedAt: number
-  /** Znacznik wystawienia (ms). Pisany przy przejsciu w 'listed'; dla starych
-   *  ofert backfillowany z updatedAt (przyblizony). Zrodlo metryk cyklu zycia. */
+  /** Znacznik wystawienia (ms). Pisany przy przejściu w 'listed'; dla starych
+   *  ofert backfillowany z updatedAt (przybliżony). Źródło metryk cyklu życia. */
   listedAt?: number
-  /** True gdy listedAt pochodzi z backfillu (przyblizony) — UI to sygnalizuje. */
+  /** True gdy listedAt pochodzi z backfillu (przybliżony) — UI to sygnalizuje. */
   listedAtApprox?: boolean
   soldAt?: number
   /** Klucz treści wiersza ze źródłowego importu CSV — do idempotentnego ponownego importu. */
@@ -233,8 +233,8 @@ export interface Product {
   listingSceneIds?: string[]
 }
 
-/** Wspolny fason ("Model" w UI) — wspoldzielony przez warianty rozmiarowe.
- *  Trzyma to, co identyczne miedzy rozmiarami: tozsamosc, zdjecia, opisy. */
+/** Wspólny fason ("Model" w UI) — współdzielony przez warianty rozmiarowe.
+ *  Trzyma to, co identyczne między rozmiarami: tożsamość, zdjęcia, opisy. */
 export interface Design {
   id: ID
   name: string
@@ -243,11 +243,11 @@ export interface Design {
   material?: string
   category?: string
   tags: string[]
-  /** Oryginalne zdjecia produktu — wspoldzielone przez wszystkie rozmiary. */
+  /** Oryginalne zdjęcia produktu — współdzielone przez wszystkie rozmiary. */
   photoIds: ID[]
-  /** Zdjecia na modelce AI — wspoldzielone. */
+  /** Zdjęcia na modelce AI — współdzielone. */
   generatedPhotoIds: ID[]
-  /** Zapisane opisy (jeden active) — wspoldzielone. */
+  /** Zapisane opisy (jeden active) — współdzielone. */
   descriptions: SavedDescription[]
   /** Gdzie sztuki modelu są wystawione: ogłoszenie na koncie dla jednej sztuki
    *  (`productId`), rozmiaru albo całego modelu. Puste/brak = nigdzie. */
@@ -275,26 +275,26 @@ export interface DesignListing {
 
 export type SaleStatus = 'completed' | 'pending' | 'cancelled' | 'returned'
 
-/** Wpis w ewidencji sprzedazy. */
+/** Wpis w ewidencji sprzedaży. */
 export interface Sale {
   id: ID
-  /** Powiazanie z produktem (opcjonalne — mozna ewidencjonowac recznie). */
+  /** Powiązanie z produktem (opcjonalne — można ewidencjonować ręcznie). */
   productId?: ID
   productName: string
   brand?: string
   accountId?: ID
-  /** Cena sprzedazy (to, co zaplacil kupujacy za przedmiot). */
+  /** Cena sprzedaży (to, co zapłacił kupujący za przedmiot). */
   salePrice: number
   currency: string
-  /** Kwota wysylki pobrana od kupujacego (zwykle 0 — placi kupujacy bezposrednio). */
+  /** Kwota wysyłki pobrana od kupującego (zwykle 0 — płaci kupujący bezpośrednio). */
   shippingCharged?: number
-  /** Koszt wysylki poniesiony przez sprzedawce (jesli doplaca). */
+  /** Koszt wysyłki poniesiony przez sprzedawcę (jeśli dopłaca). */
   shippingCost?: number
-  /** Prowizja platnosci / inne oplaty po stronie sprzedawcy. */
+  /** Prowizja płatności / inne opłaty po stronie sprzedawcy. */
   platformFee?: number
   /** Inne koszty (opakowanie, paliwo itp.). */
   otherCosts?: number
-  /** Koszt zakupu towaru (przeniesiony z produktu lub wpisany recznie). */
+  /** Koszt zakupu towaru (przeniesiony z produktu lub wpisany ręcznie). */
   purchaseCost?: number
   quantity: number
   buyer?: string
@@ -347,25 +347,25 @@ export interface AppSettings {
   geminiApiKey: string
   textModel: string
   imageModel: string
-  /** Rozdzielczosc generowanych zdjec (dotyczy modeli Gemini 3 image). */
+  /** Rozdzielczość generowanych zdjęć (dotyczy modeli Gemini 3 image). */
   imageResolution: ImageResolution
   currency: string
   defaultAccountId?: ID
-  /** Domyslna sygnatura/stopka doklejana do opisow (np. info o wysylce). */
+  /** Domyślna sygnatura/stopka doklejana do opisów (np. info o wysyłce). */
   signature?: string
-  /** Czy doklejac stopke do generowanych opisow. */
+  /** Czy doklejać stopkę do generowanych opisów. */
   appendSignature: boolean
-  /** Licznik wygenerowanych obrazow — do szacowania kosztow (brak darmowego tieru!). */
+  /** Licznik wygenerowanych obrazów — do szacowania kosztów (brak darmowego tieru!). */
   imagesGenerated: number
-  /** Liczba wariantow generowanych na raz w Studio (1–4). */
+  /** Liczba wariantów generowanych na raz w Studio (1–4). */
   imageVariants: number
   /** Wersja schematu — do migracji. */
   schemaVersion: number
-  /** Czas ostatniej zmiany (ms) — klucz porownania last-write-wins przy synchronizacji. */
+  /** Czas ostatniej zmiany (ms) — klucz porównania last-write-wins przy synchronizacji. */
   updatedAt: number
 }
 
-/** Wynik kalkulacji zysku — uzywany w ewidencji i na dashboardzie. */
+/** Wynik kalkulacji zysku — używany w ewidencji i na dashboardzie. */
 export interface ProfitBreakdown {
   revenue: number // salePrice * qty + shippingCharged
   costs: number // purchase + shipping + fee + other (+ magazyn w agregacie)

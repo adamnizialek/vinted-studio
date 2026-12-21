@@ -16,17 +16,17 @@ import {
 } from '@/lib/constants'
 import { type SyncTable } from '@/sync/core'
 
-/** Wpis kolejki wychodzacej — wiersz zmieniony lokalnie i czekajacy na push. */
+/** Wpis kolejki wychodzącej — wiersz zmieniony lokalnie i czekający na push. */
 export interface OutboxEntry {
   table: SyncTable
   id: string
-  /** 0 = upsert, 1 = tombstone (usuniecie). */
+  /** 0 = upsert, 1 = tombstone (usunięcie). */
   deleted: 0 | 1
-  /** Czas zmiany (ms) — uzywany przy budowaniu pushu, zwlaszcza dla tombstone'ow. */
+  /** Czas zmiany (ms) — używany przy budowaniu pushu, zwłaszcza dla tombstone'ów. */
   updatedAt: number
 }
 
-/** Pojedyncza wartosc metadanych synchronizacji (np. kursor, id urzadzenia). */
+/** Pojedyncza wartość metadanych synchronizacji (np. kursor, id urządzenia). */
 export interface SyncMeta {
   key: string
   value: unknown
@@ -61,8 +61,8 @@ export class VintedStudioDB extends Dexie {
       images: 'id, kind, productId, modelId, createdAt',
       settings: 'id',
     })
-    // v2: dodaje kolejke synchronizacji (outbox) + metadane (kursor), oraz
-    // uzupelnia `updatedAt` na encjach, ktore wczesniej go nie mialy.
+    // v2: dodaje kolejkę synchronizacji (outbox) + metadane (kursor), oraz
+    // uzupełnia `updatedAt` na encjach, które wcześniej go nie miały.
     this.version(2)
       .stores({
         outbox: '[table+id], table',
@@ -88,7 +88,7 @@ export class VintedStudioDB extends Dexie {
     this.version(3).stores({
       expenses: 'id, accountId, incurredAt, createdAt',
     })
-    // v4: model wspoldzielony (Design) + indeks designId na products. Czysto
+    // v4: model współdzielony (Design) + indeks designId na products. Czysto
     // addytywne — nowa pusta tabela i nowy indeks, brak migracji danych.
     this.version(4).stores({
       designs: 'id, createdAt, updatedAt',

@@ -16,6 +16,7 @@ import {
   type KeyedStockDraft,
 } from '@/lib/stockImport'
 import { db } from './schema'
+import { stageBulkAdd } from './writes'
 
 /**
  * Importuje wiersze sprzedaży do wybranego konta. Liczy klucze treści, odrzuca duplikaty
@@ -54,13 +55,8 @@ export async function importSales(
       importKey: key,
     }))
 
-    if (sales.length) {
-      await db.sales.bulkAdd(sales)
-      // Zakolejkuj do synchronizacji, by zaimportowane wiersze trafily do chmury.
-      await db.outbox.bulkPut(
-        sales.map((s) => ({ table: 'sales' as const, id: s.id, deleted: 0 as const, updatedAt: now })),
-      )
-    }
+    // Zakolejkuj do synchronizacji, by zaimportowane wiersze trafiły do chmury.
+    if (sales.length) await stageBulkAdd('sales', sales)
     return { inserted: sales.length, skippedDuplicates: skipped }
   })
 }
@@ -103,12 +99,7 @@ export async function importExpenses(
       importKey: key,
     }))
 
-    if (expenses.length) {
-      await db.expenses.bulkAdd(expenses)
-      await db.outbox.bulkPut(
-        expenses.map((e) => ({ table: 'expenses' as const, id: e.id, deleted: 0 as const, updatedAt: now })),
-      )
-    }
+    if (expenses.length) await stageBulkAdd('expenses', expenses)
     return { inserted: expenses.length, skippedDuplicates: skipped }
   })
 }
@@ -157,12 +148,7 @@ export async function importStock(
       updatedAt: now,
     }))
 
-    if (products.length) {
-      await db.products.bulkAdd(products)
-      await db.outbox.bulkPut(
-        products.map((p) => ({ table: 'products' as const, id: p.id, deleted: 0 as const, updatedAt: now })),
-      )
-    }
+    if (products.length) await stageBulkAdd('products', products)
     return { inserted: products.length, skippedDuplicates: skipped }
   })
 }
