@@ -179,12 +179,12 @@ export function saleImportKey(
  * Różnica multizbiorów: dla każdego klucza wstawia tylko nadmiar ponad już istniejące.
  * Zachowuje prawdziwe powtórki, a ponowny import tych samych wierszy jest idempotentny.
  */
-export function dedupKeyed(
+export function dedupKeyed<T extends { key: string } = KeyedDraft>(
   existingCounts: Map<string, number>,
-  keyed: KeyedDraft[],
-): { toInsert: KeyedDraft[]; skipped: number } {
+  keyed: T[],
+): { toInsert: T[]; skipped: number } {
   const seen = new Map(existingCounts)
-  const toInsert: KeyedDraft[] = []
+  const toInsert: T[] = []
   let skipped = 0
   for (const item of keyed) {
     const c = seen.get(item.key) ?? 0
