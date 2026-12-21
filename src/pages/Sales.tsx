@@ -6,13 +6,19 @@ import type { Expense, Sale } from '@/db/types'
 import { uid } from '@/lib/id'
 import { useSettings } from '@/state/settings'
 import { toast } from '@/state/toast'
-import { SALE_STATUS_LABELS } from '@/lib/constants'
-import { inView, isBanned, isShared, people, personKey, usableDefaultAccount } from '@/lib/accounts'
-import { aggregateProfit, dateInputValue, dateShort, money, percent, pluralPl, profitOf } from '@/lib/format'
+import { inView, isShared, people, personKey } from '@/lib/accounts'
+import { aggregateProfit, dateInputValue, money, percent, pluralPl } from '@/lib/format'
 import { toCsv, downloadText } from '@/lib/csv'
 import {
+  defaultEntryAccount,
+  personSalesRecord,
+  recordCsvRows,
+  safeFileName,
+  salesCsvRows,
+  unassignedSalesCount,
+} from '@/lib/salesExport'
+import {
   SALES_PERIOD_LABELS,
-  dailySalesRecord,
   inRange,
   periodRange,
   quarterLimit,
@@ -28,11 +34,6 @@ import { ExpensesTable, SalesTable } from '@/components/sales/SalesTables'
 import { QuarterLimitBar } from '@/components/sales/QuarterLimitBar'
 import { TopProducts } from '@/components/sales/TopProducts'
 import { ViewChip } from '@/components/sales/ViewChip'
-
-/** Nazwa konta w nazwie pliku — bez znaków niedozwolonych w systemach plików. */
-function safeFileName(name: string): string {
-  return name.replace(/[\\/:*?"<>|]+/g, '-').trim() || 'konto'
-}
 
 export function Sales() {
   const settings = useSettings((s) => s.settings)
@@ -106,12 +107,14 @@ export function Sales() {
   const currency = settings?.currency ?? 'PLN'
 
   // Konto nowego wpisu: konto z widoku; w widoku osoby jej domyślne albo pierwsze aktywne.
-  const newEntryAccount = () => {
-    if (viewAccount) return viewAccount.id
-    const def = usableDefaultAccount(accounts, settings?.defaultAccountId)
-    if (!viewPerson) return def
-    return def && viewIds?.has(def) ? def : viewPerson.accounts.find((a) => !isBanned(a))?.id
-  }
+  const newEntryAccount = () =>
+    defaultEntryAccount({
+      viewAccount,
+      viewPerson,
+      viewIds,
+      accounts,
+      defaultAccountId: settings?.defaultAccountId,
+    })
 
   const startNew = () => {
     setEditing({
@@ -147,26 +150,7 @@ export function Sales() {
   }
 
   const exportCsv = () => {
-    const rows = filtered.map((s) => {
-      const p = profitOf(s)
-      return {
-        Data: dateShort(s.soldAt),
-        Produkt: s.productName,
-        Marka: s.brand ?? '',
-        Konto: accName(s.accountId),
-        'Cena jedn.': s.salePrice,
-        Ilość: s.quantity,
-        'Koszt zakupu jedn.': s.purchaseCost ?? 0,
-        Wysyłka: s.shippingCost ?? 0,
-        Prowizja: s.platformFee ?? 0,
-        Inne: s.otherCosts ?? 0,
-        Przychód: p.revenue,
-        Zysk: p.profit,
-        Status: SALE_STATUS_LABELS[s.status],
-        Kupujący: s.buyer ?? '',
-        Notatki: s.notes ?? '',
-      }
-    })
+    const rows = salesCsvRows(filtered, accName)
     const label = view === 'all' ? 'wspolna' : viewPerson ? viewPerson.name : accName(view)
     downloadText(`sprzedaz-${label}-${new Date().toISOString().slice(0, 10)}.csv`, toCsv(rows))
     toast.success('Wyeksportowano CSV.')
@@ -178,27 +162,15 @@ export function Sales() {
   const exportRecord = () => {
     // Na telefonie nie ma podpowiedzi po najechaniu — zamiast wyszarzać, mówimy co zrobić.
     if (!limitPerson) return toast.info('Ewidencję prowadzi każda osoba osobno — wybierz osobę lub konto powyżej.')
-    const ids = new Set(limitPerson.accounts.map((a) => a.id))
-    const personSales = (sales ?? []).filter((s) => inView(ids, s.accountId))
-    const rows = dailySalesRecord(personSales, range)
+    const rows = personSalesRecord(sales ?? [], limitPerson.accounts, range)
     if (rows.length === 0) return toast.error('Brak sprzedaży w tym okresie.')
-    const zl = (n: number) => n.toFixed(2).replace('.', ',')
-    const csv = toCsv(
-      rows.map((r, i) => ({
-        'Lp.': i + 1,
-        'Data sprzedaży': r.date,
-        'Kwota sprzedaży (zł)': zl(r.amount),
-        'Narastająco od początku roku (zł)': zl(r.cumulativeYear),
-      })),
-    )
+    const csv = toCsv(recordCsvRows(rows))
     downloadText(
       `ewidencja-sprzedazy-${safeFileName(limitPerson.name)}-${dateInputValue(Date.now())}.csv`,
       csv,
     )
     // Sprzedaż bez konta nie trafia do niczyjej ewidencji — nie przemilczamy tego.
-    const unassigned = (sales ?? []).filter(
-      (s) => !s.accountId && inRange(s.soldAt, { from: rangeFrom, to: rangeTo }),
-    ).length
+    const unassigned = unassignedSalesCount(sales ?? [], { from: rangeFrom, to: rangeTo })
     if (unassigned > 0)
       toast.info(
         `${unassigned} ${pluralPl(
