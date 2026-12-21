@@ -107,7 +107,8 @@ describe('outbox invariant: every synced write queues a matching outbox row', ()
       product('p3', { photoIds: ['i3'], status: 'listed', accountId: 'a1', listedAt: 7 }),
     ])
     const changed = await expectOutboxMirrors(() => attachProductsToDesign('d1', ['p3']))
-    expect(changed).toBeGreaterThanOrEqual(3) // design + image i3 + p3 (+ m1 following listings)
+    // design + image i3 + p3; m1 is unlisted and the model was unmarked, so it stays as it was
+    expect(changed).toBe(3)
   })
 
   it('dissolveDesign', async () => {
