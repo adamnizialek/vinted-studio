@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { BookOpen, Download, Plus, Upload, Users, Wallet } from 'lucide-react'
 import { db } from '@/db/db'
@@ -6,8 +6,8 @@ import type { Expense, Sale } from '@/db/types'
 import { uid } from '@/lib/id'
 import { useSettings } from '@/state/settings'
 import { toast } from '@/state/toast'
-import { inView, isShared, people, personKey } from '@/lib/accounts'
-import { aggregateProfit, dateInputValue, money, percent, pluralPl } from '@/lib/format'
+import { isShared } from '@/lib/accounts'
+import { dateInputValue, money, percent, pluralPl } from '@/lib/format'
 import { toCsv, downloadText } from '@/lib/csv'
 import {
   defaultEntryAccount,
@@ -17,15 +17,8 @@ import {
   salesCsvRows,
   unassignedSalesCount,
 } from '@/lib/salesExport'
-import {
-  SALES_PERIOD_LABELS,
-  inRange,
-  periodRange,
-  quarterLimit,
-  quarterRevenueByAccount,
-  type SalesPeriod,
-} from '@/lib/salesRecord'
-import { topProducts } from '@/lib/topProducts'
+import { SALES_PERIOD_LABELS, periodRange, quarterLimit, type SalesPeriod } from '@/lib/salesRecord'
+import { useSalesView } from '@/lib/salesView'
 import { Button, EmptyState, Select, StatCard, SectionTitle } from '@/components/ui'
 import { ImportSalesModal } from '@/components/ImportSalesModal'
 import { SaleModal } from '@/components/sales/SaleModal'
@@ -60,49 +53,9 @@ export function Sales() {
   // Zakres liczony przy każdym renderze (karta otwarta przez północ / granicę miesiąca
   // nie może zostać na starym okresie); memo kluczujemy po granicach, nie po obiekcie.
   const range = periodRange(period, Date.now())
-  const { from: rangeFrom, to: rangeTo } = range
 
-  // Osoba z kilkoma kontami ma własny widok (suma jej kont); pozostałe konta jak dotąd.
-  const persons = useMemo(() => people(accounts ?? []), [accounts])
-  const viewPerson = persons.find((p) => p.key === chosenView && isShared(p))
-  const viewAccount = accounts?.find((a) => a.id === chosenView)
-  // Osoba rozdzielona albo konto usunięte (np. w innej karcie) → „Wspólna", nie pusty widok.
-  const view = viewPerson || viewAccount ? chosenView : 'all'
-  // Konta w widoku: jedno konto, wszystkie konta osoby albo (null) wszystko — „Wspólna".
-  const viewIds = useMemo(
-    () => (view === 'all' ? null : new Set(viewPerson ? viewPerson.accounts.map((a) => a.id) : [view])),
-    [view, viewPerson],
-  )
-
-  const filtered = useMemo(() => {
-    const list = (sales ?? []).filter((s) => inView(viewIds, s.accountId))
-    return list.filter((s) => inRange(s.soldAt, { from: rangeFrom, to: rangeTo }))
-  }, [sales, viewIds, rangeFrom, rangeTo])
-
-  // Koszty promocji w tym samym widoku (konto + okres) — wg daty poniesienia.
-  const filteredExpenses = useMemo(() => {
-    const list = (expenses ?? []).filter((e) => inView(viewIds, e.accountId))
-    return list.filter((e) => inRange(e.incurredAt, { from: rangeFrom, to: rangeTo }))
-  }, [expenses, viewIds, rangeFrom, rangeTo])
-
-  // Koszt magazynu liczymy NIEZALEŻNIE od okresu — to pieniądze zamrożone teraz,
-  // nie przepływ z danego miesiąca. Filtrujemy tylko po koncie; stany bez konta
-  // (z importu) liczą się wyłącznie w widoku „Wspólna".
-  const filteredProducts = useMemo(
-    () => (products ?? []).filter((p) => inView(viewIds, p.accountId)),
-    [products, viewIds],
-  )
-
-  const stats = useMemo(
-    () => aggregateProfit(filtered, filteredExpenses, filteredProducts),
-    [filtered, filteredExpenses, filteredProducts],
-  )
-  const top = useMemo(() => topProducts(filtered), [filtered])
-  // Limit działalności nierejestrowanej i ewidencja są na osobę: w widoku konta liczy się
-  // cała osoba, do której konto należy (wszystkie jej konta, także zbanowane). Limit jest
-  // kwartalny — niezależny od filtra okresu; w widoku „Wspólna" go nie ma.
-  const quarterRev = useMemo(() => quarterRevenueByAccount(sales ?? [], Date.now()), [sales])
-  const limitPerson = viewPerson ?? (viewAccount && persons.find((p) => p.key === personKey(viewAccount)))
+  const { persons, view, viewPerson, viewAccount, viewIds, filtered, filteredExpenses, stats, top, limitPerson, limitRevenue } =
+    useSalesView({ sales, expenses, products, accounts, chosenView, range })
   const accName = (id?: string) => accounts?.find((a) => a.id === id)?.name ?? '—'
   const currency = settings?.currency ?? 'PLN'
 
@@ -170,7 +123,7 @@ export function Sales() {
       csv,
     )
     // Sprzedaż bez konta nie trafia do niczyjej ewidencji — nie przemilczamy tego.
-    const unassigned = unassignedSalesCount(sales ?? [], { from: rangeFrom, to: rangeTo })
+    const unassigned = unassignedSalesCount(sales ?? [], range)
     if (unassigned > 0)
       toast.info(
         `${unassigned} ${pluralPl(
@@ -260,7 +213,7 @@ export function Sales() {
               // W widoku konta, które należy do osoby, mówimy wprost, czyj to limit.
               showName={!viewPerson && isShared(limitPerson)}
               color={viewAccount?.color ?? limitPerson.accounts[0].color}
-              revenue={limitPerson.accounts.reduce((sum, a) => sum + (quarterRev.get(a.id) ?? 0), 0)}
+              revenue={limitRevenue}
               limit={quarterLimit(Date.now())}
               currency={currency}
             />

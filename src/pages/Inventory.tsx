@@ -1,25 +1,22 @@
-import { Fragment, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { Link, useNavigate } from 'react-router-dom'
-import clsx from 'clsx'
 import { Camera, ClipboardList, FileSpreadsheet, Package, Plus, Search, Upload } from 'lucide-react'
 import { db, putEntity, groupProducts, attachProductsToDesign } from '@/db/db'
-import type { Account, Design, Product, ProductStatus } from '@/db/types'
+import type { Product, ProductStatus } from '@/db/types'
 import { uid } from '@/lib/id'
 import { useSettings } from '@/state/settings'
 import { DEFAULT_CONDITION, STATUS_OPTIONS } from '@/lib/constants'
-import { passesInventoryFilter } from '@/lib/inventoryFilter'
-import { coverImageIdOf, effectiveListings, listedAccountIds } from '@/lib/listing'
-import { sizeStockParts } from '@/lib/designs'
-import { money } from '@/lib/format'
+import { filterInventoryItems, inventoryItems, statusCounts, toggleInSet, toggleTarget } from '@/lib/inventoryView'
 import { accountLabel, usableDefaultAccount } from '@/lib/accounts'
-import { Button, EmptyState, Select, TextInput, SectionTitle, Modal } from '@/components/ui'
+import { Button, EmptyState, Select, TextInput, SectionTitle } from '@/components/ui'
 import { toast } from '@/state/toast'
-import { Thumb } from '@/components/ImageView'
 import { ImportStockModal } from '@/components/ImportStockModal'
 import { ImportStockScreenshotModal } from '@/components/ImportStockScreenshotModal'
 import { ResponsivePicker, OptionRow } from '@/components/Popover'
-import { AccountDot, ProductListingPicker } from '@/components/ListingPicker'
+import { DesignCard } from '@/components/inventory/DesignCard'
+import { GroupModal } from '@/components/inventory/GroupModal'
+import { ProductCard } from '@/components/inventory/ProductCard'
 
 export function Inventory() {
   const nav = useNavigate()
@@ -34,41 +31,7 @@ export function Inventory() {
     [designs],
   )
 
-  type DisplayItem =
-    | { kind: 'single'; product: Product }
-    | { kind: 'design'; design: Design; members: Product[]; allMembers: Product[]; cover?: string }
-
-  const items = useMemo<DisplayItem[]>(() => {
-    const list = products ?? []
-    const groups = new Map<string, Product[]>()
-    const singles: Product[] = []
-    for (const p of list) {
-      if (p.designId && designsById.has(p.designId)) {
-        const arr = groups.get(p.designId)
-        if (arr) arr.push(p)
-        else groups.set(p.designId, [p])
-      } else {
-        singles.push(p)
-      }
-    }
-    const out: DisplayItem[] = singles.map((product) => ({ kind: 'single', product }))
-    for (const [designId, members] of groups) {
-      const design = designsById.get(designId)!
-      out.push({
-        kind: 'design',
-        design,
-        members,
-        allMembers: members,
-        cover: design.photoIds[0] ?? design.generatedPhotoIds[0],
-      })
-    }
-    // stabilne sortowanie po createdAt malejaco (model: createdAt modelu)
-    return out.sort((a, b) => {
-      const ca = a.kind === 'single' ? a.product.createdAt : a.design.createdAt
-      const cb = b.kind === 'single' ? b.product.createdAt : b.design.createdAt
-      return cb - ca
-    })
-  }, [products, designsById])
+  const items = useMemo(() => inventoryItems(products ?? [], designsById), [products, designsById])
 
   const [q, setQ] = useState('')
   const [status, setStatus] = useState<ProductStatus | 'all'>('all')
@@ -83,15 +46,8 @@ export function Inventory() {
   const [groupOpen, setGroupOpen] = useState(false)
   const [attaching, setAttaching] = useState(false)
 
-  const toggleSelect = (id: string) =>
-    setSelected((s) => {
-      const next = new Set(s)
-      if (next.has(id)) next.delete(id)
-      else next.add(id)
-      return next
-    })
-  const toggleTargetDesign = (id: string) =>
-    setTargetDesignId((cur) => (cur === id ? null : id))
+  const toggleSelect = (id: string) => setSelected((s) => toggleInSet(s, id))
+  const toggleTargetDesign = (id: string) => setTargetDesignId((cur) => toggleTarget(cur, id))
   const exitSelect = () => {
     setSelecting(false)
     setSelected(new Set())
@@ -113,40 +69,10 @@ export function Inventory() {
     }
   }
 
-  const filtered = useMemo<DisplayItem[]>(() => {
-    const needle = q.trim().toLowerCase()
-    const f = { status, accountId }
-    const matchesText = (p: Product) =>
-      [p.name, p.brand, p.category, p.sizeLabel, ...p.tags]
-        .filter(Boolean)
-        .some((s) => s!.toLowerCase().includes(needle))
-
-    const out: DisplayItem[] = []
-    for (const it of items) {
-      if (it.kind === 'single') {
-        const p = it.product
-        if (!passesInventoryFilter(p, f)) continue
-        if (needle && !matchesText(p)) continue
-        out.push(it)
-        continue
-      }
-      // Narrow the model to the sizes that pass the filter — so a sold size drops
-      // out of the default view and the card's count/price/summary reflect only
-      // what's actually in the magazine. Hide the whole model if nothing remains.
-      const { design, members } = it
-      const shown = members.filter((m) => passesInventoryFilter(m, f, design.listings))
-      if (shown.length === 0) continue
-      if (needle) {
-        const designText = [design.name, design.brand, design.category, ...design.tags]
-          .filter(Boolean)
-          .some((s) => s!.toLowerCase().includes(needle))
-        const sizeText = shown.some((m) => (m.sizeLabel ?? '').toLowerCase().includes(needle))
-        if (!designText && !sizeText) continue
-      }
-      out.push({ ...it, members: shown, allMembers: it.members })
-    }
-    return out
-  }, [items, status, accountId, q])
+  const filtered = useMemo(
+    () => filterInventoryItems(items, q, { status, accountId }),
+    [items, status, accountId, q],
+  )
 
   const createProduct = async () => {
     const now = Date.now()
@@ -169,11 +95,7 @@ export function Inventory() {
     nav(`/magazyn/${p.id}`)
   }
 
-  const counts = useMemo(() => {
-    const c: Record<string, number> = {}
-    for (const p of products ?? []) c[p.status] = (c[p.status] ?? 0) + 1
-    return c
-  }, [products])
+  const counts = useMemo(() => statusCounts(products ?? []), [products])
 
   return (
     <div>
@@ -297,64 +219,15 @@ export function Inventory() {
         <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
           {filtered.map((it) =>
             it.kind === 'single' ? (
-              (() => {
-                const p = it.product
-                const cover = coverImageIdOf(p)
-                return (
-                  <div key={p.id} className="card group relative overflow-hidden transition hover:shadow-pop">
-                    {/* Stretched navigate hit-area — a real <button> (keyboard + focus-ring
-                        intact). Sits BEHIND content; content is pointer-events-none so clicks
-                        fall through, except the pickers which re-enable pointer-events. */}
-                    <button
-                      type="button"
-                      aria-label={`Otwórz ${p.name || 'produkt'}`}
-                      onClick={() => (selecting ? toggleSelect(p.id) : nav(`/magazyn/${p.id}`))}
-                      className="absolute inset-0 z-0 rounded-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand-400"
-                    />
-                    {selecting && (
-                      <label className="pointer-events-auto absolute right-2 top-2 z-20 flex h-7 w-7 items-center justify-center rounded-lg bg-surface/90 ring-1 ring-ink-200">
-                        <input
-                          type="checkbox"
-                          checked={selected.has(p.id)}
-                          onChange={() => toggleSelect(p.id)}
-                          aria-label="Zaznacz do połączenia"
-                        />
-                      </label>
-                    )}
-                    <div className="pointer-events-none relative z-10">
-                      <div className="relative aspect-square w-full bg-ink-100">
-                        {/* Zamówione — jeszcze nie w magazynie: zdjęcie i opis przygaszone. */}
-                        <Thumb
-                          imageId={cover}
-                          className={clsx('h-full w-full object-cover', p.status === 'incoming' && 'opacity-50')}
-                          alt={p.name}
-                        />
-                        <ProductListingPicker
-                          product={p}
-                          accounts={accounts ?? []}
-                          className="pointer-events-auto absolute left-2 top-2 max-w-[calc(100%-1rem)]"
-                        />
-                        {p.generatedPhotoIds.length > 0 && (
-                          <span className="badge absolute right-2 top-2 bg-brand-500 text-white shadow-sm">
-                            AI {p.generatedPhotoIds.length}
-                          </span>
-                        )}
-                      </div>
-                      <div className={clsx('p-3', p.status === 'incoming' && 'opacity-50')}>
-                        <p className="truncate font-semibold text-ink-900">{p.name || 'Bez nazwy'}</p>
-                        <div className="mt-0.5 flex items-center justify-between">
-                          <p className="truncate text-xs text-ink-400">
-                            {[p.sizeLabel, p.brand].filter(Boolean).join(' · ') || '—'}
-                          </p>
-                          <p className="shrink-0 text-sm font-bold text-brand-600">
-                            {p.listingPrice ? money(p.listingPrice, p.currency) : '—'}
-                          </p>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                )
-              })()
+              <ProductCard
+                key={it.product.id}
+                product={it.product}
+                accounts={accounts ?? []}
+                selecting={selecting}
+                selected={selected.has(it.product.id)}
+                onToggle={() => toggleSelect(it.product.id)}
+                onOpen={() => nav(`/magazyn/${it.product.id}`)}
+              />
             ) : (
               <DesignCard
                 key={it.design.id}
@@ -391,152 +264,6 @@ export function Inventory() {
           }}
         />
       )}
-    </div>
-  )
-}
-
-function GroupModal({ products, onClose, onConfirm }: {
-  products: Product[]
-  onClose: () => void
-  onConfirm: (primaryId: string) => void | Promise<void>
-}) {
-  const [primaryId, setPrimaryId] = useState(products[0]?.id ?? '')
-  const [busy, setBusy] = useState(false)
-  return (
-    <Modal
-      open
-      onClose={onClose}
-      title="Połącz w jeden model"
-      footer={
-        <div className="flex justify-end gap-2">
-          <Button variant="ghost" onClick={onClose}>Anuluj</Button>
-          <Button
-            disabled={!primaryId || busy}
-            onClick={async () => {
-              if (busy) return
-              setBusy(true)
-              try {
-                await onConfirm(primaryId)
-              } finally {
-                setBusy(false)
-              }
-            }}
-          >
-            {busy ? 'Łączę…' : 'Połącz'}
-          </Button>
-        </div>
-      }
-    >
-      <div className="space-y-2">
-        <p className="text-sm text-ink-500">
-          Wybierz produkt główny — jego nazwa, zdjęcia i opisy staną się wspólne dla modelu.
-        </p>
-        {products.map((p) => (
-          <label
-            key={p.id}
-            className="flex cursor-pointer items-center gap-3 rounded-xl p-2 ring-1 ring-ink-100 hover:bg-ink-50"
-          >
-            <input
-              type="radio"
-              name="primary"
-              checked={primaryId === p.id}
-              onChange={() => setPrimaryId(p.id)}
-            />
-            <Thumb imageId={coverImageIdOf(p)} className="h-12 w-12 rounded-lg object-cover" />
-            <div className="min-w-0">
-              <p className="truncate font-medium text-ink-900">{p.name || 'Bez nazwy'}</p>
-              <p className="truncate text-xs text-ink-400">
-                {[p.brand, p.sizeLabel].filter(Boolean).join(' · ') || '—'}
-              </p>
-            </div>
-          </label>
-        ))}
-      </div>
-    </Modal>
-  )
-}
-
-function DesignCard({ design, members, allMembers, cover, onOpen, selecting, selected, onToggle, accounts }: {
-  design: Design; members: Product[]; allMembers: Product[]; cover?: string; onOpen: () => void
-  selecting?: boolean; selected?: boolean; onToggle?: () => void; accounts: Account[]
-}) {
-  const prices = members.map((m) => m.listingPrice).filter((n): n is number => n != null)
-  const currency = members[0]?.currency ?? 'PLN'
-  const priceText =
-    prices.length === 0
-      ? '—'
-      : Math.min(...prices) === Math.max(...prices)
-        ? money(Math.min(...prices), currency)
-        : `${money(Math.min(...prices), currency)} – ${money(Math.max(...prices), currency)}`
-  // Konta, na których wisi którykolwiek rozmiar modelu (liczba rozmiarów jest w linii pod nazwą).
-  const listings = effectiveListings(design.listings, allMembers)
-  const listedIds = new Set(allMembers.flatMap((m) => listedAccountIds(m, listings)))
-  const listedOn = accounts.filter((a) => listedIds.has(a.id))
-  // Cały model jeszcze w drodze — przygaszony jak pojedyncza zamówiona sztuka.
-  const allIncoming = allMembers.length > 0 && allMembers.every((m) => m.status === 'incoming')
-  return (
-    <div className="card group relative overflow-hidden transition hover:shadow-pop">
-      <button
-        type="button"
-        aria-label={selecting ? `Wybierz model ${design.name || 'model'} jako docelowy` : `Otworz model ${design.name || 'model'}`}
-        onClick={() => (selecting ? onToggle?.() : onOpen())}
-        className="absolute inset-0 z-0 rounded-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand-400"
-      />
-      {selecting && (
-        <label className="pointer-events-auto absolute right-2 top-2 z-20 flex h-7 w-7 items-center justify-center rounded-lg bg-surface/90 ring-1 ring-ink-200">
-          <input
-            type="checkbox"
-            checked={!!selected}
-            onChange={() => onToggle?.()}
-            aria-label="Wybierz jako model docelowy"
-          />
-        </label>
-      )}
-      <div className="pointer-events-none relative z-10">
-        <div className="relative aspect-square w-full bg-ink-100">
-          <Thumb
-            imageId={cover}
-            className={clsx('h-full w-full object-cover', allIncoming && 'opacity-50')}
-            alt={design.name}
-          />
-          {listedOn.length > 0 && (
-            <div
-              className="absolute left-2 top-2 flex max-w-[calc(100%-4rem)] flex-wrap gap-1"
-              aria-label={`Wystawiony na: ${listedOn.map((a) => a.name).join(', ')}`}
-            >
-              {listedOn.map((a) => (
-                <span key={a.id} className="badge max-w-full bg-black/70 text-white shadow-sm backdrop-blur-sm">
-                  <AccountDot account={a} />
-                  <span className="truncate">{a.name}</span>
-                </span>
-              ))}
-            </div>
-          )}
-          {!selecting && design.generatedPhotoIds.length > 0 && (
-            <span className="badge absolute right-2 top-2 bg-brand-500 text-white shadow-sm">
-              AI {design.generatedPhotoIds.length}
-            </span>
-          )}
-        </div>
-        <div className="p-3">
-          <div className={clsx(allIncoming && 'opacity-50')}>
-            <p className="truncate font-semibold text-ink-900">{design.name || 'Bez nazwy'}</p>
-            <div className="mt-0.5 flex items-center justify-between">
-              <p className="truncate text-xs text-ink-400">{design.brand}</p>
-              <p className="shrink-0 text-sm font-bold text-brand-600">{priceText}</p>
-            </div>
-          </div>
-          <p className="mt-2 truncate text-xs text-ink-400">
-            {/* Cały model (nie tylko przefiltrowane sztuki): ile zostało i ile sprzedano. */}
-            {sizeStockParts(allMembers).map((part, i) => (
-              <Fragment key={i}>
-                {i > 0 && ' · '}
-                <span className={part.incoming ? 'opacity-50' : undefined}>{part.label}</span>
-              </Fragment>
-            ))}
-          </p>
-        </div>
-      </div>
     </div>
   )
 }
