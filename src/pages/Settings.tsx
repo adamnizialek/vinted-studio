@@ -1,32 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
-import {
-  Cloud,
-  Database,
-  Download,
-  Eraser,
-  Eye,
-  EyeOff,
-  KeyRound,
-  Loader2,
-  RefreshCw,
-  Upload,
-  Trash2,
-  Wand2,
-  Coins,
-} from 'lucide-react'
+import { Cloud, Database, Download, Eraser, Loader2, RefreshCw, Upload, Trash2, Wand2 } from 'lucide-react'
 import { useSettings } from '@/state/settings'
 import { useSync } from '@/state/sync'
 import { toast } from '@/state/toast'
 import { Button, Field, Select, TextArea, TextInput, SectionTitle } from '@/components/ui'
-import {
-  CURRENCY_OPTIONS,
-  DEFAULT_IMAGE_RESOLUTION,
-  estimateImageCostUsd,
-  IMAGE_MODEL_OPTIONS,
-  IMAGE_RESOLUTION_OPTIONS,
-  TEXT_MODEL_OPTIONS,
-  USD_PLN,
-} from '@/lib/constants'
+import { GeminiApiCard, ImageCostCard } from '@/components/SettingsSections'
+import { CURRENCY_OPTIONS } from '@/lib/constants'
 import { testConnection } from '@/lib/gemini'
 import { clearAllData, clearImportedData, countImportedData, exportAll, importAll } from '@/db/db'
 import { getSyncToken, setSyncToken } from '@/sync/config'
@@ -34,10 +13,16 @@ import { connectMessage, isConnected, manualSyncMessage, statusLabel } from '@/s
 import { seedOutbox } from '@/sync/syncEngine'
 import { downloadText } from '@/lib/csv'
 
+async function doExport() {
+  const data = await exportAll()
+  const stamp = new Date().toISOString().slice(0, 10)
+  downloadText(`vinted-studio-backup-${stamp}.json`, JSON.stringify(data), 'application/json')
+  toast.success('Pobrano kopię zapasową (bez klucza API).')
+}
+
 export function SettingsPage() {
   const { settings, update } = useSettings()
   const [form, setForm] = useState(settings)
-  const [showKey, setShowKey] = useState(false)
   const [testing, setTesting] = useState(false)
   const [busy, setBusy] = useState(false)
   const importRef = useRef<HTMLInputElement>(null)
@@ -74,13 +59,6 @@ export function SettingsPage() {
     } finally {
       setTesting(false)
     }
-  }
-
-  const doExport = async () => {
-    const data = await exportAll()
-    const stamp = new Date().toISOString().slice(0, 10)
-    downloadText(`vinted-studio-backup-${stamp}.json`, JSON.stringify(data), 'application/json')
-    toast.success('Pobrano kopię zapasową (bez klucza API).')
   }
 
   const doImport = async (file: File) => {
@@ -164,10 +142,6 @@ export function SettingsPage() {
     }
   }
 
-  const perImageCost = estimateImageCostUsd(form.imageModel, form.imageResolution)
-  const estCost = (form.imagesGenerated * perImageCost).toFixed(2)
-  const estCostPln = (form.imagesGenerated * perImageCost * USD_PLN).toFixed(0)
-
   return (
     <div className="space-y-5">
       <SectionTitle
@@ -180,151 +154,10 @@ export function SettingsPage() {
       />
 
       {/* GEMINI API */}
-      <div className="card space-y-4 p-5">
-        <div className="flex items-center gap-2 text-ink-900">
-          <KeyRound size={18} className="text-brand-500" />
-          <h3 className="font-bold">Gemini API</h3>
-        </div>
-
-        <Field
-          label="Klucz API Gemini"
-          hint={
-            <>
-              Pobierz bezpłatnie w{' '}
-              <a className="text-brand-600 underline" href="https://aistudio.google.com/apikey" target="_blank" rel="noreferrer">
-                Google AI Studio → API keys
-              </a>
-              . Klucz nie jest nigdzie wysyłany poza Google. <b>Opisy tekstowe</b> działają na
-              darmowym kluczu; <b>generowanie zdjęć</b> wymaga włączenia płatności — patrz niżej.
-            </>
-          }
-        >
-          <div className="flex gap-2">
-            <div className="relative flex-1">
-              <TextInput
-                type={showKey ? 'text' : 'password'}
-                value={form.geminiApiKey}
-                onChange={(e) => set('geminiApiKey', e.target.value)}
-                placeholder="AIza..."
-                autoComplete="off"
-                spellCheck={false}
-              />
-              <button
-                type="button"
-                onClick={() => setShowKey((v) => !v)}
-                className="absolute right-2 top-1/2 -translate-y-1/2 text-ink-400 hover:text-ink-700"
-              >
-                {showKey ? <EyeOff size={16} /> : <Eye size={16} />}
-              </button>
-            </div>
-            <Button variant="ghost" onClick={test} disabled={testing}>
-              {testing ? <Loader2 size={16} className="animate-spin-slow" /> : 'Testuj'}
-            </Button>
-          </div>
-        </Field>
-
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <Field label="Model tekstowy (opisy)" hint="Możesz wpisać dowolne ID modelu.">
-            <TextInput
-              list="text-models"
-              value={form.textModel}
-              onChange={(e) => set('textModel', e.target.value)}
-            />
-            <datalist id="text-models">
-              {TEXT_MODEL_OPTIONS.map((o) => (
-                <option key={o.value} value={o.value}>
-                  {o.label}
-                </option>
-              ))}
-            </datalist>
-          </Field>
-          <Field
-            label="Model obrazów (zdjęcia)"
-            hint="Domyślnie gemini-3.1-flash-image. Stary 2.5-flash-image daje tylko 1024px (ryzyko blokady za niską jakość) i wygasa 02.10.2026."
-          >
-            <TextInput
-              list="image-models"
-              value={form.imageModel}
-              onChange={(e) => set('imageModel', e.target.value)}
-            />
-            <datalist id="image-models">
-              {IMAGE_MODEL_OPTIONS.map((o) => (
-                <option key={o.value} value={o.value}>
-                  {o.label}
-                </option>
-              ))}
-            </datalist>
-          </Field>
-          <Field
-            label="Rozdzielczość zdjęć"
-            hint="2K (~2048px) zalecane dla Vinted — znacznie ostrzejsze niż 1024px. Działa dla modeli Gemini 3."
-          >
-            <Select
-              value={form.imageResolution ?? DEFAULT_IMAGE_RESOLUTION}
-              onChange={(e) => set('imageResolution', e.target.value as typeof form.imageResolution)}
-            >
-              {IMAGE_RESOLUTION_OPTIONS.map((o) => (
-                <option key={o.value} value={o.value}>
-                  {o.label}
-                </option>
-              ))}
-            </Select>
-          </Field>
-        </div>
-      </div>
+      <GeminiApiCard form={form} set={set} onTest={test} testing={testing} />
 
       {/* KOSZTY */}
-      <div className="card space-y-4 p-5">
-        <div className="flex items-center gap-2 text-ink-900">
-          <Coins size={18} className="text-amber-500" />
-          <h3 className="font-bold">Generowanie zdjęć i koszty</h3>
-        </div>
-        <div className="space-y-2 rounded-xl bg-amber-50 px-4 py-3 text-sm text-amber-800 dark:bg-amber-950/40 dark:text-amber-300">
-          <p>
-            Generowanie obrazów przez Gemini API jest <b>płatne od pierwszego użycia</b> — w
-            cenniku Google modele obrazów mają darmowy limit <b>zero</b>. Na kluczu bez włączonych
-            płatności każda próba kończy się błędem 429; czekanie nic nie da.
-          </p>
-          <p>
-            Żeby to odblokować: w{' '}
-            <a
-              className="underline"
-              href="https://aistudio.google.com/apikey"
-              target="_blank"
-              rel="noreferrer"
-            >
-              Google AI Studio → API keys
-            </a>{' '}
-            otwórz projekt swojego klucza i włącz płatności (plan płatny / billing). Koszt
-            orientacyjnie <b>${perImageCost.toFixed(3)}</b> za obraz przy <b>{form.imageModel}</b> @{' '}
-            <b>{form.imageResolution}</b> — czyli ok. <b>{(perImageCost * USD_PLN).toFixed(2)} zł</b>.
-          </p>
-          <p>
-            <b>Opisy, tytuły i ceny</b> działają normalnie na darmowym kluczu — płatność dotyczy
-            wyłącznie zdjęć.
-          </p>
-        </div>
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <Field label="Wariantów na jedną generację" hint="Ile zdjęć generować naraz (więcej = wyższy koszt).">
-            <Select value={form.imageVariants} onChange={(e) => set('imageVariants', Number(e.target.value))}>
-              {[1, 2, 3, 4].map((n) => (
-                <option key={n} value={n}>
-                  {n}
-                </option>
-              ))}
-            </Select>
-          </Field>
-          <div className="rounded-xl bg-ink-50 px-4 py-3 text-sm">
-            <p className="text-ink-500">Wygenerowano dotąd</p>
-            <p className="text-lg font-bold text-ink-900">
-              {form.imagesGenerated} obrazów{' '}
-              <span className="text-sm font-medium text-ink-400">
-                ≈ ${estCost} (~{estCostPln} zł)
-              </span>
-            </p>
-          </div>
-        </div>
-      </div>
+      <ImageCostCard form={form} set={set} />
 
       {/* SPRZEDAZ / OPISY */}
       <div className="card space-y-4 p-5">

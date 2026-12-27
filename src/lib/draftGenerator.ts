@@ -8,8 +8,8 @@ import { db, patchEntity } from '@/db/db'
 import type { AiModel, AppSettings, ID, ListingDraft, Product, Sale } from '@/db/types'
 import { DEFAULT_IMAGE_RESOLUTION, DEFAULT_TEXT_MODEL } from './constants'
 import { extractFromImages, GeminiError, generateImage, type InlineImage } from './gemini'
-import { blobToBase64, getImageBlob } from './images'
 import { saveGeneratedToTarget } from './generatedPhotos'
+import { toInline } from './inlineImage'
 import {
   buildPhotoPrompt,
   FIRST_DRAFT_SCENE,
@@ -55,12 +55,6 @@ export interface DraftRunOptions {
   onStep?: (msg: string) => void
   /** Licznik obrazów do kosztorysu (useSettings.bumpImageCount). */
   bumpImageCount?: (n: number) => Promise<void>
-}
-
-async function toInline(imageId: ID): Promise<InlineImage | undefined> {
-  const rec = await db.images.get(imageId)
-  const blob = rec && (await getImageBlob(imageId))
-  return rec && blob ? { mime: rec.mime, base64: await blobToBase64(blob) } : undefined
 }
 
 async function inlines(ids: ID[]): Promise<InlineImage[]> {

@@ -63,6 +63,16 @@ export function people<A extends PersonAccount>(accounts: A[]): Person<A>[] {
   return [...byKey.values()]
 }
 
+/** Osoba wpisana przy kilku kontach — ma własny widok i wspólny limit. */
+export function isShared(p: Person<unknown>): boolean {
+  return p.named && p.accounts.length > 1
+}
+
+/** Konto w widoku? `null` = widok „Wspólna" (wszystko, także wpisy bez konta). */
+export function inView(ids: Set<string> | null, accountId?: string): boolean {
+  return !ids || (accountId != null && ids.has(accountId))
+}
+
 /** Osoba, do której należy konto. */
 export function personOf<A extends PersonAccount>(accounts: A[], id: ID): Person<A> | undefined {
   const a = accounts.find((x) => x.id === id)

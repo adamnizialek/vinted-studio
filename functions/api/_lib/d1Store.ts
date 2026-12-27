@@ -6,6 +6,15 @@ import { SYNC_TABLES, type SyncTable } from '../../../src/sync/core'
 import type { PulledRow, StoredRow, SyncStore } from '../../../src/sync/protocol'
 import { blobKey, scopedRowId, unscopeRowId } from './space'
 
+/**
+ * Czy błąd to brak tabeli (okno wdrożenia: klient zna już tabelę z SYNC_TABLES, a migracja
+ * D1 jeszcze nie przeszła). Tylko taki błąd wolno przemilczeć — każdy inny (sieć, limit,
+ * zepsuty JSON w wierszu) musi wyjść na zewnątrz, zamiast udawać „brak danych".
+ */
+export function isMissingTableError(e: unknown): boolean {
+  return /no such table/i.test(e instanceof Error ? e.message : String(e))
+}
+
 // Table names are interpolated into SQL, but ONLY from the SYNC_TABLES whitelist
 // (server constant) — never from request input — so there is no injection surface.
 //
@@ -33,7 +42,8 @@ export class D1Store implements SyncStore {
         if (s != null) max = Math.max(max, s)
       }
       return max
-    } catch {
+    } catch (e) {
+      if (!isMissingTableError(e)) throw e
       // Okno wdrożenia: klient z nową tabelą w SYNC_TABLES (np. `expenses`) wysłany PRZED
       // migracją D1 (0002). Batch padłby na brakującej tabeli i zerwał CAŁY sync — degraduj
       // łagodnie, odpytując tabele pojedynczo i pomijając te, których jeszcze nie ma.
@@ -41,8 +51,9 @@ export class D1Store implements SyncStore {
         try {
           const r = await stmt(t).first<{ s: number | null }>()
           if (r?.s != null) max = Math.max(max, r.s)
-        } catch {
+        } catch (e) {
           // tabela jeszcze nie istnieje — pomiń
+          if (!isMissingTableError(e)) throw e
         }
       }
       return max
@@ -95,9 +106,10 @@ export class D1Store implements SyncStore {
             data: JSON.parse(r.data),
           }))
         }
-      } catch {
+      } catch (e) {
         // Tabela jeszcze nie istnieje (okno wdrożenia przed migracją) — pomiń;
         // zsynchronizuje się po zastosowaniu migracji D1.
+        if (!isMissingTableError(e)) throw e
       }
     }
     return out

@@ -5,6 +5,7 @@ import {
   patchEntity,
   deleteEntity,
   applyRemoteUpsert,
+  applyRemoteUpsertAny,
   applyRemoteDelete,
   deleteProductCascade,
 } from './db'
@@ -101,6 +102,23 @@ describe('applyRemoteUpsert (sync-apply path — no echo)', () => {
     const row = await db.accounts.get('a1')
     expect(row?.updatedAt).toBe(555)
     expect(await db.outbox.get(['accounts', 'a1'])).toBeUndefined()
+  })
+})
+
+describe('applyRemoteUpsertAny (runtime table name)', () => {
+  it('routes each table to its own special case (local blob and API key survive)', async () => {
+    const blob = new Blob(['x'])
+    await db.images.put({ ...sampleImage('i1'), blob })
+    await db.settings.put({ id: 'app', geminiApiKey: 'local-key' } as never)
+
+    await applyRemoteUpsertAny('images', { ...sampleImage('i1'), updatedAt: 9 })
+    await applyRemoteUpsertAny('settings', { id: 'app', geminiApiKey: '', updatedAt: 9 })
+    await applyRemoteUpsertAny('accounts', { ...sampleAccount(), updatedAt: 9 })
+
+    expect((await db.images.get('i1'))?.blob).toBeDefined()
+    expect((await db.settings.get('app'))?.geminiApiKey).toBe('local-key')
+    expect((await db.accounts.get('a1'))?.updatedAt).toBe(9)
+    expect(await db.outbox.count()).toBe(0)
   })
 })
 
