@@ -225,13 +225,59 @@ export const FIRST_DRAFT_SCENE = 'studio'
  * ostatnio. `used` to historia od najstarszej; pusta = pierwszy szkic był w „Studio”.
  */
 export function nextRelistScene(used: readonly string[] | undefined): ScenePreset {
+  return relistSceneOrder(used)[0]
+}
+
+/** Wszystkie scenerie od najdawniej użytej (nigdy nieużyte najpierw, remis — kolejność presetów). */
+export function relistSceneOrder(used: readonly string[] | undefined): ScenePreset[] {
   const history = used?.length ? used : [FIRST_DRAFT_SCENE]
-  let best = SCENE_PRESETS[0]
+  return SCENE_PRESETS.map((s, i) => ({ s, at: history.lastIndexOf(s.id), i }))
+    .sort((a, b) => a.at - b.at || a.i - b.i)
+    .map((x) => x.s)
+}
+
+/** Sceneria detalu: na modelce kadruje górę ciała (buty by wypadły z kadru), więc tylko dla produktu. */
+const DETAIL_SCENE = 'closeup'
+
+/** Ile zdjęć AI ma nowy zestaw na kolejne wystawienie: 2 na modelce + 2 produktu w scenerii. */
+export const RELIST_SET_SIZE = 4
+
+export interface RelistShot {
+  sceneId: string
+  /** Na modelce AI (inaczej sam produkt ustawiony w scenerii). */
+  onModel: boolean
+}
+
+/**
+ * Zdjęcia nowego zestawu, każde w innej scenerii. Okładka (pierwsze) krąży po scenach
+ * „całej sylwetki” — najdawniej użyta, więc nigdy ta sama co ostatnio (historia `used`
+ * to okładki, od najstarszej) — a kolejne dwa biorą następne sceny z tego koła; ostatnie
+ * to zawsze detal produktu. Z modelką dwa pierwsze są na modelce, bez niej — sam produkt.
+ */
+export function relistShots(used: readonly string[] | undefined, withModel: boolean): RelistShot[] {
+  const wide = SCENE_PRESETS.filter((s) => s.id !== DETAIL_SCENE)
+  const cover = relistSceneOrder(used).find((s) => s.id !== DETAIL_SCENE) ?? wide[0]
+  const at = (k: number) => wide[(wide.indexOf(cover) + k) % wide.length].id
+  return [at(0), at(1), at(2), DETAIL_SCENE].map((sceneId, i) => ({ sceneId, onModel: withModel && i < 2 }))
+}
+
+/**
+ * Modelka AI do zestawu: wybrana na ekranie, a bez wyboru — najdawniej użyta przy tym
+ * przedmiocie (nigdy nieużyta najpierw), żeby kolejne ogłoszenie pokazywało inną osobę.
+ */
+export function relistModelId(
+  usable: readonly { id: string }[],
+  used: readonly string[] | undefined,
+  chosen?: string,
+): string | undefined {
+  if (chosen && usable.some((m) => m.id === chosen)) return chosen
+  const history = used ?? []
+  let best: string | undefined
   let bestAt = Infinity
-  for (const s of SCENE_PRESETS) {
-    const at = history.lastIndexOf(s.id)
+  for (const m of usable) {
+    const at = history.lastIndexOf(m.id)
     if (at < bestAt) {
-      best = s
+      best = m.id
       bestAt = at
     }
   }
