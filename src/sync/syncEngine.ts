@@ -62,7 +62,10 @@ export async function runSync(remote: RemoteClient): Promise<SyncOutcome> {
   const cursor = await getCursor()
 
   // 1) Build the push from the outbox. Snapshot entries to safely clear them later.
-  const snapshot = await db.outbox.toArray()
+  // Usuniecia, ktore mozna jeszcze cofnac (holdUntil), czekaja lokalnie — nie wypychamy
+  // ich przed koncem okna, by tombstone obrazu nie skasowal pliku w R2 przed „Cofnij”.
+  const now = Date.now()
+  const snapshot = (await db.outbox.toArray()).filter((e) => !(e.holdUntil && e.holdUntil > now))
   const push: Partial<Record<SyncTable, PushRow[]>> = {}
   for (const e of snapshot) {
     let row: PushRow

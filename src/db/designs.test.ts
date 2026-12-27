@@ -397,11 +397,11 @@ describe('deleteProductCascade on grouped members', () => {
     expect(await db.designs.get('d1')).toBeTruthy()
   })
 
-  it('removes the design too when the last member goes', async () => {
+  it('keeps the design when the last member goes (a size delete never deletes the model)', async () => {
     await db.designs.put(sampleDesign())
     await db.products.put(sampleProduct('pS', { designId: 'd1' }))
     await deleteProductCascade('pS')
     expect(await db.products.get('pS')).toBeUndefined()
-    expect(await db.designs.get('d1')).toBeUndefined()
+    expect(await db.designs.get('d1')).toBeTruthy()
   })
 })
