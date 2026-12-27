@@ -11,6 +11,7 @@ import {
   importExpenses,
   importStock,
   clearImportedData,
+  restoreDeleted,
 } from './db'
 import { SYNC_TABLES, type SyncTable } from '@/sync/core'
 import type { AiModel, Design, ImageRecord, Product } from './types'
@@ -140,11 +141,30 @@ describe('outbox invariant: every synced write queues a matching outbox row', ()
     expect(await expectOutboxMirrors(() => deleteProductCascade('m1'))).toBe(1)
   })
 
-  it('deleteProductCascade (last design member removes the design)', async () => {
+  it('deleteProductCascade (last design member keeps the design)', async () => {
     await db.designs.put(design('d1', { photoIds: ['di'] }))
     await db.images.put(image('di', { designId: 'd1' }))
     await db.products.put(product('m1', { designId: 'd1', name: '' }))
-    expect(await expectOutboxMirrors(() => deleteProductCascade('m1'))).toBe(3)
+    expect(await expectOutboxMirrors(() => deleteProductCascade('m1'))).toBe(1)
+  })
+
+  it('restoreDeleted (standalone product with images)', async () => {
+    await db.images.bulkPut([image('i1', { productId: 'p1' }), image('g1', { productId: 'p1' })])
+    await db.products.put(product('p1', { photoIds: ['i1'], generatedPhotoIds: ['g1'] }))
+    const deleted = await deleteProductCascade('p1')
+    expect(await expectOutboxMirrors(() => restoreDeleted(deleted!))).toBe(3)
+  })
+
+  it('restoreDeleted (whole design with members)', async () => {
+    await db.designs.put(design('d1', { photoIds: ['di'] }))
+    await db.images.put(image('di', { designId: 'd1' }))
+    await db.products.bulkPut([
+      product('m1', { designId: 'd1', name: '' }),
+      product('m2', { designId: 'd1', name: '' }),
+    ])
+    const deleted = await deleteDesignCascade('d1')
+    // design + image + 2 members, each re-queued as an upsert
+    expect(await expectOutboxMirrors(() => restoreDeleted(deleted!))).toBe(4)
   })
 
   it('deleteModelCascade', async () => {

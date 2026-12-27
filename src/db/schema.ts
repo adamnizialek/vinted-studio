@@ -24,6 +24,12 @@ export interface OutboxEntry {
   deleted: 0 | 1
   /** Czas zmiany (ms) — używany przy budowaniu pushu, zwłaszcza dla tombstone'ów. */
   updatedAt: number
+  /**
+   * Tombstone usunięcia, które można jeszcze cofnąć: synchronizacja go nie wypycha
+   * przed tym czasem (ms), więc chmura (w tym zdjęcia w R2) zostaje nietknięta do
+   * końca okna „Cofnij”. Brak = wypychaj od razu.
+   */
+  holdUntil?: number
 }
 
 /** Pojedyncza wartość metadanych synchronizacji (np. kursor, id urządzenia). */

@@ -15,7 +15,7 @@ import { db } from './schema'
 // ---------------------------------------------------------------------------
 // Mapowanie nazwa tabeli -> typ encji. Wszystkie encje mają `id` i `updatedAt`.
 // ---------------------------------------------------------------------------
-interface EntityMap {
+export interface EntityMap {
   products: Product
   designs: Design
   models: AiModel
@@ -71,10 +71,22 @@ export async function stageBulkAdd<K extends SyncTable>(
   )
 }
 
-/** Usunięcie wiersza + tombstone w outboxie (deleted: 1, updatedAt = now). */
-export async function stageDelete(table: SyncTable, id: string, now: number): Promise<void> {
+/**
+ * Usunięcie wiersza + tombstone w outboxie (deleted: 1, updatedAt = now).
+ * `holdUntil` (ms) wstrzymuje wypchnięcie tombstone'u do tego czasu (okno „Cofnij”).
+ */
+export async function stageDelete(
+  table: SyncTable,
+  id: string,
+  now: number,
+  holdUntil?: number,
+): Promise<void> {
   await tableOf(table).delete(id)
-  await db.outbox.put({ table, id, deleted: 1, updatedAt: now })
+  await db.outbox.put(
+    holdUntil == null
+      ? { table, id, deleted: 1, updatedAt: now }
+      : { table, id, deleted: 1, updatedAt: now, holdUntil },
+  )
 }
 
 // ---------------------------------------------------------------------------

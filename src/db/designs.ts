@@ -189,7 +189,9 @@ export async function dissolveDesign(designId: string): Promise<void> {
       const design = await db.designs.get(designId)
       if (!design) return
       const members = await db.products.where('designId').equals(designId).toArray()
-      const present = (imgs: (ImageRecord | undefined)[]) =>
+      // Model bez rozmiarów: nie ma komu dać kopii — rozłączenie byłoby cichym usunięciem.
+      if (members.length === 0) return
+      const present =(imgs: (ImageRecord | undefined)[]) =>
         imgs.filter((i): i is ImageRecord => !!i)
       const photos = present(await db.images.bulkGet(design.photoIds))
       const generated = present(await db.images.bulkGet(design.generatedPhotoIds))
